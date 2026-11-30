@@ -43,6 +43,11 @@ import { MultiGalleryClient, type UnifiedGallerySource } from './online-gallery.
 import { PromptCodexManager } from './prompt-codex.js';
 import { LibraryStore } from './library-store.js';
 import { translatePrompt, type TranslateRequest } from './translator.js';
+import {
+  findLocalCustomNodesDir,
+  installCustomNodePack,
+  resolveMissingNodePacks,
+} from './node-registry.js';
 import os from 'node:os';
 
 const DATA_DIR = process.env.LANGBAI_DATA_DIR || path.resolve(process.cwd(), '.workbench-data');
@@ -178,12 +183,15 @@ function scanLocalModelsByCategory(): Record<string, string[]> {
   };
   const scanRoots = resolveModelScanRoots();
   const MODEL_EXT = /\.(safetensors|ckpt|pt|pth|bin|gguf|onnx)$/i;
-  const walk = (dir: string, set: Set<string>, depth = 0) => {
+  const walk = (aliasRoot: string, dir: string, set: Set<string>, depth = 0) => {
     if (!fs.existsSync(dir) || depth > 3) return;
     try {
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-        if (e.isDirectory() && depth < 3) walk(path.join(dir, e.name), set, depth + 1);
-        else if (e.isFile() && MODEL_EXT.test(e.name)) set.add(e.name);
+        const full = path.join(dir, e.name);
+        if (e.isDirectory() && depth < 3) walk(aliasRoot, full, set, depth + 1);
+        else if (e.isFile() && MODEL_EXT.test(e.name)) {
+          set.add(path.relative(aliasRoot, full));
+        }
       }
     } catch {
       // ignore
@@ -192,7 +200,10 @@ function scanLocalModelsByCategory(): Record<string, string[]> {
   for (const [catId, aliases] of Object.entries(categoryAliases)) {
     const set = new Set<string>();
     for (const rootDir of scanRoots) {
-      for (const alias of aliases) walk(path.join(rootDir, alias), set);
+      for (const alias of aliases) {
+        const aliasRoot = path.join(rootDir, alias);
+        walk(aliasRoot, aliasRoot, set);
+      }
     }
     if (set.size > 0) result[catId] = Array.from(set).sort();
   }
@@ -378,7 +389,16 @@ app.get('/api/state', async (_req, res) => {
   const activeWorkflow = store.getActiveWorkflow();
   const objectInfo = store.getObjectInfo(activeInstance.id);
   const compiled = compileWithLocalModels(activeWorkflow, objectInfo);
-  const missingNodes = detectMissingNodes(activeWorkflow.prompt, objectInfo);
+  const rawMissingNodes = detectMissingNodes(activeWorkflow.prompt, objectInfo);
+  const packLookup = await resolveMissingNodePacks(
+    rawMissingNodes.map((m) => m.classType),
+    DATA_DIR,
+    state.kernelSettings?.useCnMirror !== false,
+  ).catch(() => new Map());
+  const missingNodes = rawMissingNodes.map((m) => {
+    const hit = packLookup.get(m.classType);
+    return hit ? { ...m, repoUrl: hit.repoUrl, packTitle: hit.packTitle } : m;
+  });
   const telemetry = await collectSystemTelemetry(latestRemoteStats);
   const colabTelemetry =
     activeInstance.type === 'colab'
@@ -953,6 +973,39 @@ app.delete('/api/models/directories/:id', (req, res) => {
   res.json({ scanDirs: next, resolvedRoots: resolveModelScanRoots() });
 });
 
+app.post('/api/nodes/install-missing', async (req, res) => {
+  const { repoUrl } = (req.body || {}) as { repoUrl?: string };
+  if (!repoUrl?.trim()) {
+    res.status(400).json({ error: '缺少插件仓库地址 (repoUrl)' });
+    return;
+  }
+  const managed = store.getState().instances.find((i) => i.type === 'local-managed');
+  const extraDirs = (store.getState().kernelSettings?.extraModelPaths ?? []).map((p) => p.basePath);
+  const found = findLocalCustomNodesDir([
+    ...extraDirs,
+    ...(managed?.localPath ? [managed.localPath] : []),
+  ]);
+  if (!found) {
+    res.status(400).json({
+      error: '未找到本机 ComfyUI 的 custom_nodes 目录。请先在「模型库 → 选择目录检测模型」中挂载你的 ComfyUI 根目录，或手动克隆仓库。',
+    });
+    return;
+  }
+  try {
+    const ks = store.getKernelSettings();
+    const out = await installCustomNodePack({
+      repoUrl: repoUrl.trim(),
+      customNodesDir: found.customNodesDir,
+      pythonExe: found.pythonExe,
+      useCnMirror: ks.useCnMirror,
+      gitMirrorPrefix: ks.gitMirrorPrefix,
+    });
+    res.json(out);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
 // ---- Nodes / Plugins Introspection (/object_info) ----
 app.get('/api/nodes', async (req, res) => {
   const active = store.getActiveInstance();
@@ -1099,7 +1152,33 @@ app.post('/api/execute', async (req, res) => {
       void pollComfyJobCompletion(activeInstance, job);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      lastError = `无法连接到 ComfyUI 实例 (${activeInstance.url})：${errMsg}`;
+      let friendly = `无法连接到 ComfyUI 实例 (${activeInstance.url})：${errMsg}`;
+      const jsonIdx = errMsg.indexOf('{');
+      if (errMsg.includes('ComfyUI /prompt error (400)') && jsonIdx >= 0) {
+        try {
+          const parsed = JSON.parse(errMsg.slice(jsonIdx)) as {
+            error?: { message?: string };
+            node_errors?: Record<string, { class_type?: string; errors?: Array<{ type?: string; message?: string; details?: string; extra_info?: { input_name?: string; received_value?: unknown } }> }>;
+          };
+          const details: string[] = [];
+          for (const [nid, ne] of Object.entries(parsed.node_errors || {})) {
+            for (const e of ne.errors || []) {
+              if (e.type === 'value_not_in_list') {
+                details.push(`节点 #${nid} (${ne.class_type}) 的 ${e.extra_info?.input_name}="${e.extra_info?.received_value}" 不在本机模型列表中`);
+              } else {
+                details.push(`节点 #${nid} (${ne.class_type}): ${e.message || e.details}`);
+              }
+            }
+          }
+          friendly =
+            details.length > 0
+              ? `工作流参数校验失败：${details.join('；')}。请在左侧参数栏重新选择本机已安装的模型或安装缺失插件。`
+              : `工作流参数校验失败：${parsed.error?.message || errMsg}`;
+        } catch {
+          // keep fallback
+        }
+      }
+      lastError = friendly;
       job.status = 'failed';
       job.error = lastError;
       job.finishedAt = Date.now();

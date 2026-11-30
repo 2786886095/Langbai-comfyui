@@ -469,23 +469,47 @@ export const StudioView: React.FC<StudioViewProps> = ({
             </div>
           </div>
 
-          {/* Missing Custom Nodes Pre-flight Banner */}
+          {/* Missing Custom Nodes Pre-flight Banner (with One-Click Plugin Install) */}
           {missingNodes.length > 0 && (
-            <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 space-y-1.5 text-xs">
-              <div className="flex items-center gap-1.5 font-semibold text-amber-600 dark:text-amber-300">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                检测到 {missingNodes.length} 个缺失插件节点
+            <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-semibold text-amber-600 dark:text-amber-300">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  检测到 {missingNodes.length} 个缺失插件节点
+                </div>
+                {missingNodes.some((m) => m.repoUrl) && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const repos = [...new Set(missingNodes.map((m) => m.repoUrl).filter(Boolean) as string[])];
+                      onToast(`开始一键安装 ${repos.length} 个缺失插件包...`);
+                      for (const repoUrl of repos) {
+                        try {
+                          const r = await api.installMissingNodePack(repoUrl);
+                          onToast(r.message);
+                        } catch (err) {
+                          onToast(err instanceof Error ? err.message : '安装插件失败');
+                        }
+                      }
+                    }}
+                    className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-medium shrink-0 transition-colors"
+                  >
+                    一键安装缺失插件
+                  </button>
+                )}
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {missingNodes.map((m) => (
                   <a
                     key={m.classType}
-                    href={m.githubSearchUrl}
+                    href={m.repoUrl || m.githubSearchUrl}
                     target="_blank"
                     rel="noreferrer"
+                    title={m.packTitle ? `所属插件：${m.packTitle}` : '在 GitHub 搜索此节点'}
                     className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-mono text-amber-700 dark:text-amber-200 hover:underline"
                   >
-                    {m.classType}
+                    <span>{m.classType}</span>
+                    {m.packTitle && <span className="opacity-75">({m.packTitle})</span>}
                     <ExternalLink className="w-2.5 h-2.5" />
                   </a>
                 ))}

@@ -265,6 +265,8 @@ export interface MissingNodeReport {
   nodeIds: string[];
   titles: string[];
   githubSearchUrl: string;
+  repoUrl?: string;
+  packTitle?: string;
 }
 
 export interface ExtraModelPathEntry {

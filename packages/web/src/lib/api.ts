@@ -256,6 +256,12 @@ export const api = {
       }>;
     }>(`/api/nodes?search=${encodeURIComponent(search)}&refresh=${refresh}`),
 
+  installMissingNodePack: (repoUrl: string) =>
+    req<{ ok: boolean; targetDir: string; message: string }>('/api/nodes/install-missing', {
+      method: 'POST',
+      body: JSON.stringify({ repoUrl }),
+    }),
+
   // ---- A1 / A2: Offline Multilingual Tag Pack ----
   getTagPackStatus: () =>
     req<{
