@@ -208,6 +208,14 @@ export interface CompiledWorkflowSchema {
 
 export type SeedPolicy = 'randomize' | 'fixed' | 'increment';
 
+export interface LoraStackItem {
+  id: string;
+  name: string;
+  strengthModel: number;
+  strengthClip: number;
+  enabled: boolean;
+}
+
 export interface WorkflowRecord {
   id: string;
   name: string;
@@ -218,6 +226,7 @@ export interface WorkflowRecord {
   prompt: ComfyApiPrompt;
   pinnedParamIds: string[]; // User-customized pins for Focus Mode
   seedPolicy?: SeedPolicy;
+  loraStack?: LoraStackItem[];
   sourceFormat: 'api' | 'ui-converted';
 }
 

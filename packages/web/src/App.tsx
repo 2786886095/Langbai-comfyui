@@ -669,8 +669,14 @@ export default function App() {
             {nav === 'gallery' && (
               <ErrorBoundary scopeName="在线画廊">
                 <OnlineGalleryView
-                  onApplyParams={async (overrides) => {
-                    await applyLocalOverrides(overrides);
+                  onApplyParams={async (overrides, mode = 'replace') => {
+                    const finalOverrides = { ...overrides };
+                    if (mode === 'append' && typeof overrides.prompt === 'string') {
+                      const posParam = snapshot.compiledSchema.groups.prompt.find((p) => p.controlType === 'prompt');
+                      const cur = String(posParam?.value ?? '').trim();
+                      if (cur) finalOverrides.prompt = `${cur}, ${overrides.prompt}`;
+                    }
+                    await applyLocalOverrides(finalOverrides);
                     setNav('studio');
                   }}
                   onNotify={showToast}

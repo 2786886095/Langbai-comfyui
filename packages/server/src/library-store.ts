@@ -72,6 +72,12 @@ export interface AppConfigState {
     apiKey: string;
     model: string;
   };
+  network: {
+    proxyUrl: string;
+    outputDir: string;
+    filenamePrefix: string;
+    closeAction: 'ask' | 'tray' | 'quit';
+  };
   resolutionPresets: ResolutionPresetItem[];
 }
 
@@ -117,6 +123,12 @@ export const DEFAULT_APP_CONFIG: AppConfigState = {
     baseUrl: '',
     apiKey: '',
     model: 'gpt-4o-mini',
+  },
+  network: {
+    proxyUrl: '',
+    outputDir: '',
+    filenamePrefix: 'Langbai',
+    closeAction: 'ask',
   },
   resolutionPresets: DEFAULT_RESOLUTION_PRESETS,
 };
@@ -207,6 +219,7 @@ export class LibraryStore {
             ui: { ...DEFAULT_APP_CONFIG.ui, ...(parsed.appConfig?.ui ?? {}) },
             sound: { ...DEFAULT_APP_CONFIG.sound, ...(parsed.appConfig?.sound ?? {}) },
             translateApi: { ...DEFAULT_APP_CONFIG.translateApi, ...(parsed.appConfig?.translateApi ?? {}) },
+            network: { ...DEFAULT_APP_CONFIG.network, ...(parsed.appConfig?.network ?? {}) },
             resolutionPresets:
               Array.isArray(parsed.appConfig?.resolutionPresets) && parsed.appConfig.resolutionPresets.length > 0
                 ? parsed.appConfig.resolutionPresets
@@ -410,12 +423,16 @@ export class LibraryStore {
     ui?: Partial<AppConfigState['ui']>;
     sound?: Partial<AppConfigState['sound']>;
     translateApi?: Partial<AppConfigState['translateApi']>;
+    network?: Partial<AppConfigState['network']>;
     resolutionPresets?: ResolutionPresetItem[];
   }): AppConfigState {
     if (patch.ui) this.state.appConfig.ui = { ...this.state.appConfig.ui, ...patch.ui };
     if (patch.sound) this.state.appConfig.sound = { ...this.state.appConfig.sound, ...patch.sound };
     if (patch.translateApi) {
       this.state.appConfig.translateApi = { ...this.state.appConfig.translateApi, ...patch.translateApi };
+    }
+    if (patch.network) {
+      this.state.appConfig.network = { ...this.state.appConfig.network, ...patch.network };
     }
     if (Array.isArray(patch.resolutionPresets)) {
       this.state.appConfig.resolutionPresets = patch.resolutionPresets;

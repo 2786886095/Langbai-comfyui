@@ -12,11 +12,16 @@ import {
   compileWorkflowToSchema,
   detectMissingNodes,
   ExecutionJob,
+  injectLoraStack,
   KernelSettings,
+  LoraStackItem,
   McpActivityEvent,
+  mergeLocalModelsIntoSchema,
   normalizeWorkflowJson,
+  PRESET_WORKFLOWS,
   WorkflowRecord,
 } from '@langbai/core';
+import { execSync } from 'node:child_process';
 import { store } from './store.js';
 import {
   clearComfyQueue,
@@ -46,6 +51,61 @@ const aitagClient = new AitagClient(DATA_DIR);
 const multiGallery = new MultiGalleryClient();
 const promptCodex = new PromptCodexManager(DATA_DIR);
 const libraryStore = new LibraryStore(DATA_DIR);
+
+// Sync saved proxyUrl into process.env on startup
+const savedProxy = libraryStore.getAppConfig().network?.proxyUrl?.trim();
+if (savedProxy) {
+  process.env.HTTPS_PROXY = savedProxy;
+  process.env.HTTP_PROXY = savedProxy;
+}
+
+function scanLocalModelsByCategory(): Record<string, string[]> {
+  const result: Record<string, string[]> = {};
+  const categoryAliases: Record<string, string[]> = {
+    checkpoints: ['checkpoints'],
+    diffusion_models: ['diffusion_models', 'unet'],
+    text_encoders: ['text_encoders', 'clip'],
+    loras: ['loras'],
+    vae: ['vae'],
+    controlnet: ['controlnet'],
+    upscale_models: ['upscale_models'],
+  };
+  const managed = store.getState().instances.find((i) => i.type === 'local-managed');
+  const modelsRoot = managed?.localPath ? path.join(managed.localPath, 'models') : '';
+  const extraPaths = (store.getState().kernelSettings?.extraModelPaths ?? []).filter((p) => p.enabled && p.basePath);
+  const scanRoots: string[] = [];
+  if (modelsRoot) scanRoots.push(modelsRoot);
+  for (const ep of extraPaths) {
+    const bp = ep.basePath.trim();
+    if (!bp) continue;
+    const nested = path.join(bp, 'models');
+    scanRoots.push(fs.existsSync(nested) && fs.statSync(nested).isDirectory() ? nested : bp);
+  }
+  const MODEL_EXT = /\.(safetensors|ckpt|pt|pth|bin|gguf|onnx)$/i;
+  const walk = (dir: string, set: Set<string>, depth = 0) => {
+    if (!fs.existsSync(dir) || depth > 2) return;
+    try {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (e.isDirectory() && depth < 2) walk(path.join(dir, e.name), set, depth + 1);
+        else if (e.isFile() && MODEL_EXT.test(e.name)) set.add(e.name);
+      }
+    } catch {
+      // ignore
+    }
+  };
+  for (const [catId, aliases] of Object.entries(categoryAliases)) {
+    const set = new Set<string>();
+    for (const rootDir of scanRoots) {
+      for (const alias of aliases) walk(path.join(rootDir, alias), set);
+    }
+    if (set.size > 0) result[catId] = Array.from(set).sort();
+  }
+  return result;
+}
+
+function compileWithLocalModels(wf: WorkflowRecord, objectInfo?: ReturnType<typeof store.getObjectInfo>) {
+  return mergeLocalModelsIntoSchema(compileWorkflowToSchema(wf, objectInfo), scanLocalModelsByCategory());
+}
 
 // Minimal zero-dependency ZIP writer (STORE method 0 — optimal for already-compressed PNG/JPEG/WebP)
 function crc32(buf: Buffer): number {
@@ -221,7 +281,7 @@ app.get('/api/state', async (_req, res) => {
   const activeInstance = store.getActiveInstance();
   const activeWorkflow = store.getActiveWorkflow();
   const objectInfo = store.getObjectInfo(activeInstance.id);
-  const compiled = compileWorkflowToSchema(activeWorkflow, objectInfo);
+  const compiled = compileWithLocalModels(activeWorkflow, objectInfo);
   const missingNodes = detectMissingNodes(activeWorkflow.prompt, objectInfo);
   const telemetry = await collectSystemTelemetry(latestRemoteStats);
   const colabTelemetry =
@@ -302,6 +362,35 @@ app.post('/api/instances/:id/probe', async (req, res) => {
   store.save();
   broadcast('instances:updated', store.getState().instances);
   res.json({ instance: inst, probe });
+});
+
+app.post('/api/instances/auto-detect', async (_req, res) => {
+  const candidates = ['http://127.0.0.1:8188', 'http://127.0.0.1:8189', 'http://127.0.0.1:8000'];
+  for (const url of candidates) {
+    const existing = store.getState().instances.find((i) => i.url.replace(/\/+$/, '') === url);
+    const probeTarget: ComfyInstance = existing ?? {
+      id: `inst-auto-${url.split(':').pop()}`,
+      name: `本机 ComfyUI (${url.split(':').pop()})`,
+      type: 'local-external',
+      url,
+      status: 'offline',
+    };
+    const probe = await probeComfyInstance(probeTarget);
+    if (probe.online) {
+      probeTarget.status = 'online';
+      probeTarget.latencyMs = probe.latencyMs;
+      probeTarget.lastChecked = Date.now();
+      store.upsertInstance(probeTarget);
+      store.setActiveInstance(probeTarget.id);
+      const info = await fetchObjectInfo(probeTarget);
+      if (info) store.setObjectInfo(probeTarget.id, info);
+      store.save();
+      broadcast('instances:updated', store.getState().instances);
+      res.json({ found: true, instance: probeTarget, latencyMs: probe.latencyMs });
+      return;
+    }
+  }
+  res.json({ found: false, message: '未在 8188 / 8189 / 8000 端口检测到运行中的 ComfyUI' });
 });
 
 app.delete('/api/instances/:id', (req, res) => {
@@ -534,17 +623,34 @@ app.patch('/api/workflows/:id', (req, res) => {
     res.status(404).json({ error: 'Workflow not found' });
     return;
   }
-  const { name, description, tags, seedPolicy } = req.body as Partial<WorkflowRecord>;
+  const { name, description, tags, seedPolicy, loraStack } = req.body as Partial<WorkflowRecord>;
   if (typeof name === 'string' && name.trim()) wf.name = name.trim();
   if (typeof description === 'string') wf.description = description.trim();
   if (Array.isArray(tags)) wf.tags = tags.map(String).filter(Boolean);
   if (seedPolicy === 'fixed' || seedPolicy === 'randomize' || seedPolicy === 'increment') {
     wf.seedPolicy = seedPolicy;
   }
+  if (Array.isArray(loraStack)) {
+    wf.loraStack = loraStack as LoraStackItem[];
+  }
   wf.updatedAt = Date.now();
   store.upsertWorkflow(wf);
   broadcast('state:changed', { workflows: store.getState().workflows });
   res.json({ workflow: wf });
+});
+
+app.post('/api/workflows/:id/reset', (req, res) => {
+  const preset = PRESET_WORKFLOWS.find((w) => w.id === req.params.id);
+  if (!preset) {
+    res.status(404).json({ error: '仅内置预设工作流支持一键恢复默认参数' });
+    return;
+  }
+  const fresh: WorkflowRecord = JSON.parse(JSON.stringify(preset));
+  fresh.updatedAt = Date.now();
+  store.upsertWorkflow(fresh);
+  const compiled = compileWithLocalModels(fresh, store.getObjectInfo(store.getActiveInstance().id));
+  broadcast('workflow:updated', { workflow: fresh, compiled });
+  res.json({ workflow: fresh, compiled });
 });
 
 app.post('/api/workflows/:id/duplicate', (req, res) => {
@@ -858,10 +964,11 @@ app.post('/api/execute', async (req, res) => {
   let lastError: string | null = null;
 
   for (const run of runs) {
-    const finalPrompt =
+    const basePrompt =
       Object.keys(run.runOverrides).length > 0
         ? applyParamOverrides(activeWorkflow.prompt, run.runOverrides, schema)
         : JSON.parse(JSON.stringify(activeWorkflow.prompt));
+    const finalPrompt = injectLoraStack(basePrompt, activeWorkflow.loraStack);
 
     const compiledForSnapshot = compileWorkflowToSchema(
       { ...activeWorkflow, prompt: finalPrompt },
@@ -1326,6 +1433,7 @@ app.patch('/api/config', (req, res) => {
     ui?: Record<string, unknown>;
     sound?: Record<string, unknown>;
     translateApi?: Record<string, unknown>;
+    network?: Record<string, unknown>;
     resolutionPresets?: Array<{ id: string; label: string; w: number; h: number; builtin?: boolean }>;
     kernelSettings?: Partial<KernelSettings>;
   };
@@ -1333,8 +1441,19 @@ app.patch('/api/config', (req, res) => {
     ui: body.ui as never,
     sound: body.sound as never,
     translateApi: body.translateApi as never,
+    network: body.network as never,
     resolutionPresets: body.resolutionPresets,
   });
+  if (body.network && typeof body.network.proxyUrl === 'string') {
+    const p = body.network.proxyUrl.trim();
+    if (p) {
+      process.env.HTTPS_PROXY = p;
+      process.env.HTTP_PROXY = p;
+    } else {
+      delete process.env.HTTPS_PROXY;
+      delete process.env.HTTP_PROXY;
+    }
+  }
   if (body.kernelSettings) {
     store.updateKernelSettings(body.kernelSettings);
   }
@@ -1346,6 +1465,25 @@ app.patch('/api/config', (req, res) => {
     appConfig: nextAppConfig,
     kernelSettings: store.getState().kernelSettings,
   });
+});
+
+app.get('/api/network/system-proxy', (_req, res) => {
+  if (process.platform !== 'win32') {
+    res.json({ proxyUrl: process.env.HTTPS_PROXY || process.env.HTTP_PROXY || '' });
+    return;
+  }
+  try {
+    const out = execSync(
+      'reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyServer',
+      { encoding: 'utf-8', timeout: 3000 },
+    );
+    const m = out.match(/ProxyServer\s+REG_SZ\s+(.+)/i);
+    const raw = m?.[1]?.trim() || '';
+    const proxyUrl = raw ? (raw.startsWith('http') ? raw : `http://${raw}`) : '';
+    res.json({ proxyUrl });
+  } catch {
+    res.json({ proxyUrl: '' });
+  }
 });
 
 app.post('/api/config/resolutions', (req, res) => {

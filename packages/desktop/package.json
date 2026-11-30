@@ -25,7 +25,11 @@
       "assets/**/*",
       "package.json"
     ],
-    "asar": false,
+    "asar": true,
+    "asarUnpack": [
+      "bundled/**/*",
+      "assets/**/*"
+    ],
     "win": {
       "icon": "assets/icon.ico",
       "target": [

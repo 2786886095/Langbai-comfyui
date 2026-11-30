@@ -5,6 +5,7 @@ import {
   CompiledNodeSummary,
   CompiledParam,
   CompiledWorkflowSchema,
+  LoraStackItem,
   MissingNodeReport,
   SemanticGroupId,
   WidgetControlType,
@@ -511,6 +512,126 @@ export function compileWorkflowToSchema(
     totalNodes: nodes.length,
     totalExposedParams: allParams.length,
   };
+}
+
+/**
+ * Merges locally scanned disk models (from managed modelsRoot + user-selected directories)
+ * into compiled workflow model dropdowns so users never have to type filenames manually.
+ */
+export function mergeLocalModelsIntoSchema(
+  schema: CompiledWorkflowSchema,
+  localModelsByCategory: Record<string, string[]>,
+): CompiledWorkflowSchema {
+  const mapParamToCategory = (p: CompiledParam): string | null => {
+    const k = p.inputKey.toLowerCase();
+    if (k === 'unet_name') return 'diffusion_models';
+    if (k === 'ckpt_name') return 'checkpoints';
+    if (k === 'lora_name') return 'loras';
+    if (k === 'vae_name') return 'vae';
+    if (k === 'clip_name' || k === 'clip_name1' || k === 'clip_name2') return 'text_encoders';
+    if (k === 'control_net_name') return 'controlnet';
+    if (k === 'model_name' && p.nodeClass.toLowerCase().includes('upscale')) return 'upscale_models';
+    return null;
+  };
+
+  const applyToList = (list: CompiledParam[]) => {
+    for (const p of list) {
+      const cat = mapParamToCategory(p);
+      if (!cat) continue;
+      const diskFiles = localModelsByCategory[cat];
+      if (!diskFiles || diskFiles.length === 0) continue;
+      const existing = Array.isArray(p.options) ? p.options : [];
+      const merged = Array.from(new Set([...(p.value ? [String(p.value)] : []), ...diskFiles, ...existing]));
+      p.options = merged;
+      p.controlType = 'select';
+    }
+  };
+
+  for (const grp of Object.values(schema.groups)) applyToList(grp);
+  applyToList(schema.pinnedParams);
+  for (const n of schema.nodes) applyToList(n.params);
+  return schema;
+}
+
+/**
+ * Dynamically injects enabled LoRA stack nodes into a ComfyUI API prompt graph
+ * right before submission — zero manual node wiring required!
+ */
+export function injectLoraStack(
+  prompt: ComfyApiPrompt,
+  loraStack?: LoraStackItem[],
+): ComfyApiPrompt {
+  const activeLoras = (loraStack ?? []).filter((l) => l.enabled && l.name.trim());
+  if (activeLoras.length === 0) return prompt;
+
+  const cloned: ComfyApiPrompt = JSON.parse(JSON.stringify(prompt));
+  let modelSource: [string, number] | null = null;
+  let clipSource: [string, number] | null = null;
+
+  for (const [nodeId, node] of Object.entries(cloned)) {
+    const ct = node.class_type;
+    if (!modelSource && (ct === 'UNETLoader' || ct === 'CheckpointLoaderSimple' || ct === 'CheckpointLoader')) {
+      modelSource = [nodeId, 0];
+      if (ct.startsWith('CheckpointLoader')) clipSource = [nodeId, 1];
+    }
+    if (!clipSource && (ct === 'CLIPLoader' || ct === 'DualCLIPLoader' || ct === 'TripleCLIPLoader')) {
+      clipSource = [nodeId, 0];
+    }
+  }
+  if (!modelSource) return cloned;
+
+  const origModel = modelSource;
+  const origClip = clipSource;
+  let curModel: [string, number] = origModel;
+  let curClip: [string, number] | null = origClip;
+
+  const injectedIds = new Set<string>();
+  activeLoras.forEach((lora, idx) => {
+    const newId = `langbai_lora_${idx + 1}`;
+    injectedIds.add(newId);
+    if (curClip) {
+      cloned[newId] = {
+        class_type: 'LoraLoader',
+        inputs: {
+          lora_name: lora.name.trim(),
+          strength_model: lora.strengthModel,
+          strength_clip: lora.strengthClip,
+          model: curModel,
+          clip: curClip,
+        },
+        _meta: { title: `LoRA #${idx + 1}: ${lora.name}` },
+      };
+      curModel = [newId, 0];
+      curClip = [newId, 1];
+    } else {
+      cloned[newId] = {
+        class_type: 'LoraLoaderModelOnly',
+        inputs: {
+          lora_name: lora.name.trim(),
+          strength_model: lora.strengthModel,
+          model: curModel,
+        },
+        _meta: { title: `LoRA #${idx + 1}: ${lora.name}` },
+      };
+      curModel = [newId, 0];
+    }
+  });
+
+  // Rewire all downstream consumers of the original model & clip outputs to the tail of the LoRA chain
+  for (const [nodeId, node] of Object.entries(cloned)) {
+    if (injectedIds.has(nodeId)) continue;
+    for (const [k, v] of Object.entries(node.inputs)) {
+      if (Array.isArray(v) && v.length === 2) {
+        if (v[0] === origModel[0] && v[1] === origModel[1]) {
+          node.inputs[k] = curModel;
+        } else if (origClip && curClip && v[0] === origClip[0] && v[1] === origClip[1]) {
+          node.inputs[k] = curClip;
+        }
+      }
+    }
+  }
+
+  return cloned;
 }
 
 /**

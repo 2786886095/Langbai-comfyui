@@ -155,6 +155,12 @@ export const SettingsView: React.FC<Props> = ({
   // C3 Gallery cache
   const [galleryCache, setGalleryCache] = useState<{ fileCount: number; totalBytes: number }>({ fileCount: 0, totalBytes: 0 });
 
+  // Network proxy, output dir & close window behavior
+  const [proxyUrl, setProxyUrl] = useState('');
+  const [outputDir, setOutputDir] = useState('');
+  const [filenamePrefix, setFilenamePrefix] = useState('Langbai');
+  const [closeAction, setCloseAction] = useState<'ask' | 'tray' | 'quit'>('ask');
+
   // G8 Diagnostics
   const [diagText, setDiagText] = useState<string>('');
   const [loadingDiag, setLoadingDiag] = useState(false);
@@ -182,6 +188,15 @@ export const SettingsView: React.FC<Props> = ({
     void refreshTagPack();
     void refreshGalleryCache();
     void refreshCustomFonts();
+    void api.getAppConfig().then((r) => {
+      const net = r.appConfig?.network;
+      if (net) {
+        setProxyUrl(net.proxyUrl || '');
+        setOutputDir(net.outputDir || '');
+        setFilenamePrefix(net.filenamePrefix || 'Langbai');
+        setCloseAction(net.closeAction || 'ask');
+      }
+    }).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -221,7 +236,17 @@ export const SettingsView: React.FC<Props> = ({
     setSavingMirror(true);
     try {
       await onSaveKernelSettings({ useCnMirror, vramMode });
-      onNotify?.('已保存国内镜像加速与显存启动参数');
+      await api.updateAppConfig({
+        network: {
+          proxyUrl: proxyUrl.trim(),
+          outputDir: outputDir.trim(),
+          filenamePrefix: filenamePrefix.trim() || 'Langbai',
+          closeAction,
+        },
+      });
+      const desktop = (window as unknown as { langbaiDesktop?: { setCloseAction?: (a: string) => void } }).langbaiDesktop;
+      desktop?.setCloseAction?.(closeAction);
+      onNotify?.('已保存代理、输出目录、镜像与显存参数');
     } finally {
       setSavingMirror(false);
     }
@@ -731,6 +756,35 @@ export const SettingsView: React.FC<Props> = ({
               {soundCfg.customAudioName ? `更换音频 (${soundCfg.customAudioName})` : '上传自定义音频'}
             </button>
           </div>
+
+          <div className="pt-3 border-t border-border-subtle space-y-2">
+            <label className="text-xs font-medium text-ink-secondary">点击关闭窗口按钮 (×) 行为</label>
+            <div className="grid grid-cols-3 gap-2">
+              {[
+                { id: 'ask', label: '每次询问' },
+                { id: 'tray', label: '最小化到托盘' },
+                { id: 'quit', label: '直接退出软件' },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={async () => {
+                    const next = opt.id as 'ask' | 'tray' | 'quit';
+                    setCloseAction(next);
+                    await api.updateAppConfig({ network: { closeAction: next } });
+                    const desktop = (window as unknown as { langbaiDesktop?: { setCloseAction?: (a: string) => void } }).langbaiDesktop;
+                    desktop?.setCloseAction?.(next);
+                    onNotify?.(`关闭窗口行为已设为：${opt.label}`);
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-all ${
+                    closeAction === opt.id ? 'bg-accent/15 border-accent text-accent' : 'bg-surface-subtle border-border-subtle text-ink-secondary hover:text-ink-primary'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
         </section>
         )}
 
@@ -845,6 +899,68 @@ export const SettingsView: React.FC<Props> = ({
                 <option value="medvram">中显存优化 (--medvram)</option>
                 <option value="lowvram">低显存省内存 (--lowvram)</option>
               </select>
+            </div>
+
+            <div className="space-y-1.5 md:col-span-2">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-medium text-ink-secondary">
+                  HTTP 代理地址（用于在线画廊 Gelbooru / TAGs·V4.5 与 HuggingFace 下载）
+                </label>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const r = await api.getSystemProxy();
+                    if (r.proxyUrl) {
+                      setProxyUrl(r.proxyUrl);
+                      onNotify?.(`已读取 Windows 系统代理：${r.proxyUrl}（请点击保存参数生效）`);
+                    } else {
+                      onNotify?.('未检测到已配置的 Windows 系统代理');
+                    }
+                  }}
+                  className="text-[11px] text-accent hover:underline"
+                >
+                  一键读取 Windows 系统代理
+                </button>
+              </div>
+              <input
+                value={proxyUrl}
+                onChange={(e) => setProxyUrl(e.target.value)}
+                placeholder="留空为直连，例如 http://127.0.0.1:7890"
+                className="w-full px-3 py-2 rounded-lg bg-surface-subtle border border-border-subtle text-xs font-mono text-ink-primary focus:outline-none focus:border-accent"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-ink-secondary">自定义成品输出目录（可选）</label>
+              <div className="flex gap-1.5">
+                <input
+                  value={outputDir}
+                  onChange={(e) => setOutputDir(e.target.value)}
+                  placeholder="留空则使用 ComfyUI 默认 output"
+                  className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-surface-subtle border border-border-subtle text-xs font-mono text-ink-primary"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const desktop = (window as unknown as { langbaiDesktop?: { selectDirectory?: () => Promise<string | null> } }).langbaiDesktop;
+                    const picked = await desktop?.selectDirectory?.();
+                    if (picked) setOutputDir(picked);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-surface-subtle hover:bg-surface-hover border border-border-subtle text-xs text-ink-secondary shrink-0"
+                >
+                  选择
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-ink-secondary">默认文件名前缀</label>
+              <input
+                value={filenamePrefix}
+                onChange={(e) => setFilenamePrefix(e.target.value)}
+                placeholder="Langbai"
+                className="w-full px-3 py-2 rounded-lg bg-surface-subtle border border-border-subtle text-xs font-mono text-ink-primary"
+              />
             </div>
           </div>
 

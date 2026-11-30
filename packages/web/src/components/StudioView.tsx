@@ -38,6 +38,7 @@ import {
   extractComfyMetadataFromPng,
   type CompiledWorkflowSchema,
   type ExecutionJob,
+  type LoraStackItem,
   type MissingNodeReport,
   type SeedPolicy,
   type SemanticGroupId,
@@ -145,6 +146,31 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [newResLabel, setNewResLabel] = useState('');
   const [newResW, setNewResW] = useState(1024);
   const [newResH, setNewResH] = useState(1024);
+
+  // Zero-spaghetti dynamic LoRA Stack state
+  const [availableLoras, setAvailableLoras] = useState<string[]>([]);
+  const [loraStack, setLoraStack] = useState<LoraStackItem[]>(() => activeWorkflow.loraStack ?? []);
+  const [probingLocal, setProbingLocal] = useState(false);
+
+  useEffect(() => {
+    setLoraStack(activeWorkflow.loraStack ?? []);
+  }, [activeWorkflow.id, activeWorkflow.loraStack]);
+
+  useEffect(() => {
+    void api.getModels().then((m) => {
+      const loras = m.models.filter((x) => x.category === 'loras').map((x) => x.name);
+      setAvailableLoras(loras);
+    }).catch(() => {});
+  }, []);
+
+  const persistLoraStack = async (next: LoraStackItem[]) => {
+    setLoraStack(next);
+    try {
+      await api.updateWorkflowMeta(activeWorkflow.id, { loraStack: next });
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     const loadRes = () => {
@@ -384,6 +410,21 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 title="重做参数修改"
               >
                 <Redo2 className="w-3 h-3" /> 重做
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await api.resetWorkflow(activeWorkflow.id);
+                    onToast('已恢复工作流初始默认参数');
+                  } catch (err) {
+                    onToast(err instanceof Error ? err.message : '当前自定义工作流无内置默认值');
+                  }
+                }}
+                className="btn-secondary rounded px-2 py-0.5 inline-flex items-center gap-1"
+                title="恢复内置工作流默认参数"
+              >
+                <RotateCcw className="w-3 h-3" /> 重置
               </button>
             </div>
 
@@ -642,6 +683,99 @@ export const StudioView: React.FC<StudioViewProps> = ({
                   onTogglePin={onTogglePin}
                 />
               ))}
+
+              {/* Zero-Spaghetti Dynamic LoRA Stack */}
+              <div className="mt-3 pt-3 border-t border-border-subtle space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-ink-secondary">
+                    快捷 LoRA 挂载 ({loraStack.filter((l) => l.enabled).length}/{loraStack.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next: LoraStackItem[] = [
+                        ...loraStack,
+                        {
+                          id: `lora-${Date.now()}`,
+                          name: availableLoras[0] || '',
+                          strengthModel: 0.8,
+                          strengthClip: 0.8,
+                          enabled: true,
+                        },
+                      ];
+                      void persistLoraStack(next);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-accent/15 hover:bg-accent/25 text-accent text-[11px] font-medium"
+                  >
+                    <Plus className="w-3 h-3" /> 添加 LoRA
+                  </button>
+                </div>
+                {loraStack.length > 0 && (
+                  <div className="space-y-1.5">
+                    {loraStack.map((lora) => (
+                      <div key={lora.id} className="p-2 rounded-lg bg-surface-subtle border border-border-subtle space-y-1.5 text-xs">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="checkbox"
+                            checked={lora.enabled}
+                            onChange={(e) => {
+                              void persistLoraStack(loraStack.map((x) => (x.id === lora.id ? { ...x, enabled: e.target.checked } : x)));
+                            }}
+                          />
+                          {availableLoras.length > 0 ? (
+                            <select
+                              value={lora.name}
+                              onChange={(e) => {
+                                void persistLoraStack(loraStack.map((x) => (x.id === lora.id ? { ...x, name: e.target.value } : x)));
+                              }}
+                              className="flex-1 min-w-0 rounded bg-panel border border-border-subtle px-2 py-1 text-[11px] text-ink-primary"
+                            >
+                              <option value="">选择 LoRA 模型...</option>
+                              {availableLoras.map((n) => (
+                                <option key={n} value={n}>{n}</option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              value={lora.name}
+                              onChange={(e) => {
+                                void persistLoraStack(loraStack.map((x) => (x.id === lora.id ? { ...x, name: e.target.value } : x)));
+                              }}
+                              placeholder="输入 LoRA 文件名（或去模型库选目录扫描）"
+                              className="flex-1 min-w-0 rounded bg-panel border border-border-subtle px-2 py-1 text-[11px] font-mono text-ink-primary"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void persistLoraStack(loraStack.filter((x) => x.id !== lora.id))}
+                            className="p-1 text-ink-muted hover:text-rose-500"
+                            title="移除 LoRA"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-2 text-[11px] text-ink-muted">
+                          <span className="shrink-0">权重 {lora.strengthModel.toFixed(2)}</span>
+                          <input
+                            type="range"
+                            min={-1}
+                            max={1.5}
+                            step={0.05}
+                            value={lora.strengthModel}
+                            onChange={(e) => {
+                              const val = Number(e.target.value);
+                              void persistLoraStack(
+                                loraStack.map((x) => (x.id === lora.id ? { ...x, strengthModel: val, strengthClip: val } : x)),
+                              );
+                            }}
+                            className="flex-1 accent-accent"
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -998,6 +1132,31 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 <p className="text-xs text-zinc-600 dark:text-[#C2C7D4] leading-relaxed">
                   {activeJob.error}
                 </p>
+                <div className="flex items-center justify-center gap-2 pt-2">
+                  <button
+                    type="button"
+                    disabled={probingLocal}
+                    onClick={async () => {
+                      setProbingLocal(true);
+                      try {
+                        const r = await api.autoDetectInstance();
+                        onToast(r.found ? `已自动连接 ${r.instance?.name} (${r.latencyMs}ms)` : r.message || '未检测到运行中的 ComfyUI');
+                      } finally {
+                        setProbingLocal(false);
+                      }
+                    }}
+                    className="btn-primary rounded-lg px-3 py-1.5 text-xs font-medium"
+                  >
+                    {probingLocal ? '探测中...' : '自动探测本机 8188/8189'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.dispatchEvent(new CustomEvent('langbai:navigate', { detail: 'instances' }))}
+                    className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
+                  >
+                    前往实例与 Colab 页
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="text-center space-y-2 select-none">

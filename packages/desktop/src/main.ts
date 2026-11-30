@@ -1,10 +1,13 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn, ChildProcess } from 'node:child_process';
 
 let mainWindow: BrowserWindow | null = null;
 let serverProcess: ChildProcess | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
+let closeAction: 'ask' | 'tray' | 'quit' = 'ask';
 let serverPort = 3900;
 
 function findAvailablePort(startPort: number): Promise<number> {
@@ -35,7 +38,8 @@ async function waitForServer(port: number, retries = 50): Promise<boolean> {
 
 async function startEmbeddedServer(): Promise<{ port: number; ok: boolean; stderr: string }> {
   serverPort = await findAvailablePort(3900);
-  const appBase = app.isPackaged ? app.getAppPath() : path.resolve(__dirname, '..');
+  const rawBase = app.isPackaged ? app.getAppPath() : path.resolve(__dirname, '..');
+  const appBase = app.isPackaged ? rawBase.replace(/app\.asar$/i, 'app.asar.unpacked') : rawBase;
   const serverEntry = path.join(appBase, 'bundled', 'server.cjs');
   const webDist = path.join(appBase, 'bundled', 'web');
   const dataDir = path.join(app.getPath('userData'), 'workbench-data');
@@ -64,7 +68,8 @@ async function startEmbeddedServer(): Promise<{ port: number; ok: boolean; stder
 }
 
 function createWindow(port: number) {
-  const appBase = app.isPackaged ? app.getAppPath() : path.resolve(__dirname, '..');
+  const rawBase = app.isPackaged ? app.getAppPath() : path.resolve(__dirname, '..');
+  const appBase = app.isPackaged ? rawBase.replace(/app\.asar$/i, 'app.asar.unpacked') : rawBase;
   const iconPath = path.join(appBase, 'assets', 'icon.png');
   mainWindow = new BrowserWindow({
     width: 1380,
@@ -94,9 +99,56 @@ function createWindow(port: number) {
 
   void mainWindow.loadURL(`http://127.0.0.1:${port}`);
 
+  mainWindow.on('close', (e) => {
+    if (isQuitting) return;
+    if (closeAction === 'tray') {
+      e.preventDefault();
+      mainWindow?.hide();
+      return;
+    }
+    if (closeAction === 'ask') {
+      e.preventDefault();
+      const choice = dialog.showMessageBoxSync(mainWindow!, {
+        type: 'question',
+        buttons: ['最小化到系统托盘（后台继续运行）', '直接退出软件', '取消'],
+        defaultId: 0,
+        cancelId: 2,
+        title: '关闭 Langbai ComfyUI Workbench',
+        message: '希望如何关闭窗口？（可在「设置 → 音频与提示」中更改默认行为）',
+      });
+      if (choice === 0) {
+        mainWindow?.hide();
+      } else if (choice === 1) {
+        isQuitting = true;
+        app.quit();
+      }
+    }
+  });
+
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
+
+  if (!tray) {
+    try {
+      const trayIcon = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 });
+      tray = new Tray(trayIcon);
+      tray.setToolTip('Langbai ComfyUI Workbench');
+      tray.setContextMenu(
+        Menu.buildFromTemplate([
+          { label: '显示主窗口', click: () => { mainWindow?.show(); mainWindow?.focus(); } },
+          { type: 'separator' },
+          { label: '退出软件', click: () => { isQuitting = true; app.quit(); } },
+        ]),
+      );
+      tray.on('double-click', () => {
+        mainWindow?.show();
+        mainWindow?.focus();
+      });
+    } catch {
+      // ignore tray creation errors on headless env
+    }
+  }
 }
 
 ipcMain.on('window:minimize', () => mainWindow?.minimize());
@@ -106,6 +158,9 @@ ipcMain.on('window:toggle-maximize', () => {
   else mainWindow.maximize();
 });
 ipcMain.on('window:close', () => mainWindow?.close());
+ipcMain.on('window:set-close-action', (_e, action: string) => {
+  if (action === 'ask' || action === 'tray' || action === 'quit') closeAction = action;
+});
 ipcMain.handle('dialog:select-directory', async () => {
   const result = await dialog.showOpenDialog({
     properties: ['openDirectory'],

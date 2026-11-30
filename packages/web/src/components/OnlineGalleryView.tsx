@@ -92,8 +92,38 @@ function buildAitagImg(assetBase: string, imageType: string, authorId: string, f
   return proxyImg(`${base}/${segs}`);
 }
 
+function sanitizeGalleryPrompt(raw: string): string {
+  const DROP_EXACT = new Set([
+    'highres',
+    'absurdres',
+    'incredibly absurdres',
+    'commentary',
+    'commentary request',
+    'translated',
+    'partially translated',
+    'translation request',
+    'check translation',
+    'tagme',
+    'bad id',
+    'bad pixiv id',
+  ]);
+  const seen = new Set<string>();
+  return raw
+    .split(/[,，\n]+/)
+    .map((t) => t.trim().replaceAll('_', ' ').replace(/\s+/g, ' '))
+    .filter((t) => {
+      if (!t) return false;
+      const lower = t.toLowerCase();
+      if (DROP_EXACT.has(lower) || lower.startsWith('rating:')) return false;
+      if (seen.has(lower)) return false;
+      seen.add(lower);
+      return true;
+    })
+    .join(', ');
+}
+
 interface Props {
-  onApplyParams: (overrides: Record<string, unknown>) => Promise<void>;
+  onApplyParams: (overrides: Record<string, unknown>, mode?: 'replace' | 'append') => Promise<void>;
   onNotify: (msg: string) => void;
 }
 
@@ -138,6 +168,8 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
     width: true,
     height: true,
   });
+  const [cleanTags, setCleanTags] = useState(true);
+  const [applyMode, setApplyMode] = useState<'replace' | 'append'>('replace');
 
   useEffect(() => {
     void api.getGalleryConfig().then((cfg) => {
@@ -224,8 +256,12 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
 
   const handleApplyAitagSelected = async () => {
     const overrides: Record<string, unknown> = {};
-    if (selectedFields.positive && aitagExtracted.positive) overrides.prompt = aitagExtracted.positive;
-    if (selectedFields.negative && aitagExtracted.negative) overrides.negative_prompt = aitagExtracted.negative;
+    if (selectedFields.positive && aitagExtracted.positive) {
+      overrides.prompt = cleanTags ? sanitizeGalleryPrompt(aitagExtracted.positive) : aitagExtracted.positive;
+    }
+    if (selectedFields.negative && aitagExtracted.negative) {
+      overrides.negative_prompt = cleanTags ? sanitizeGalleryPrompt(aitagExtracted.negative) : aitagExtracted.negative;
+    }
     if (selectedFields.steps && aitagExtracted.steps) overrides.steps = aitagExtracted.steps;
     if (selectedFields.cfg && aitagExtracted.cfg) overrides.cfg = aitagExtracted.cfg;
     if (selectedFields.seed && aitagExtracted.seed) overrides.seed = aitagExtracted.seed;
@@ -235,8 +271,8 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
       onNotify('请至少勾选一项有效参数');
       return;
     }
-    await onApplyParams(overrides);
-    onNotify(`已将选中的 ${Object.keys(overrides).length} 项参数应用到创作台`);
+    await onApplyParams(overrides, applyMode);
+    onNotify(`已${applyMode === 'append' ? '追加' : '应用'}选中的 ${Object.keys(overrides).length} 项参数到创作台`);
     setActiveAitagWork(null);
   };
 
@@ -788,34 +824,60 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
                   </div>
                 )}
 
-                <div className="flex gap-2 mt-auto pt-2">
-                  {activeUnifiedItem.prompt && (
-                    <>
+                <div className="flex flex-col gap-2 mt-auto pt-2">
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-ink-secondary">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={cleanTags} onChange={(e) => setCleanTags(e.target.checked)} />
+                      智能清洗元标签/下划线
+                    </label>
+                    <div className="inline-flex rounded bg-surface-subtle border border-border-subtle p-0.5">
                       <button
                         type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(activeUnifiedItem.prompt!);
-                          onNotify('已复制提示词到剪贴板');
-                        }}
-                        className="px-3 py-2 rounded-xl bg-surface-subtle hover:bg-surface-hover border border-border-subtle text-xs text-ink-primary inline-flex items-center gap-1"
+                        onClick={() => setApplyMode('replace')}
+                        className={`px-2 py-0.5 rounded ${applyMode === 'replace' ? 'bg-panel text-accent font-medium' : ''}`}
                       >
-                        <Copy className="w-3.5 h-3.5" /> 复制
+                        覆盖
                       </button>
                       <button
                         type="button"
-                        onClick={async () => {
-                          const overrides: Record<string, unknown> = { prompt: activeUnifiedItem.prompt };
-                          if (activeUnifiedItem.negativePrompt) overrides.negative_prompt = activeUnifiedItem.negativePrompt;
-                          await onApplyParams(overrides);
-                          onNotify('已将标签应用到创作台');
-                          setActiveUnifiedItem(null);
-                        }}
-                        className="flex-1 py-2 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-semibold inline-flex items-center justify-center gap-1"
+                        onClick={() => setApplyMode('append')}
+                        className={`px-2 py-0.5 rounded ${applyMode === 'append' ? 'bg-panel text-accent font-medium' : ''}`}
                       >
-                        <Check className="w-4 h-4" /> 应用到创作台
+                        追加
                       </button>
-                    </>
-                  )}
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    {activeUnifiedItem.prompt && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const txt = cleanTags ? sanitizeGalleryPrompt(activeUnifiedItem.prompt!) : activeUnifiedItem.prompt!;
+                            navigator.clipboard.writeText(txt);
+                            onNotify('已复制清洗后的提示词');
+                          }}
+                          className="px-3 py-2 rounded-xl bg-surface-subtle hover:bg-surface-hover border border-border-subtle text-xs text-ink-primary inline-flex items-center gap-1"
+                        >
+                          <Copy className="w-3.5 h-3.5" /> 复制
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const prompt = cleanTags ? sanitizeGalleryPrompt(activeUnifiedItem.prompt!) : activeUnifiedItem.prompt!;
+                            const overrides: Record<string, unknown> = { prompt };
+                            if (activeUnifiedItem.negativePrompt) overrides.negative_prompt = activeUnifiedItem.negativePrompt;
+                            await onApplyParams(overrides, applyMode);
+                            onNotify(`已${applyMode === 'append' ? '追加' : '应用'}标签到创作台`);
+                            setActiveUnifiedItem(null);
+                          }}
+                          className="flex-1 py-2 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-semibold inline-flex items-center justify-center gap-1"
+                        >
+                          <Check className="w-4 h-4" /> {applyMode === 'append' ? '追加到创作台' : '应用到创作台'}
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>

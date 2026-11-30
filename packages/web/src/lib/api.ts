@@ -182,12 +182,24 @@ export const api = {
 
   updateWorkflowMeta: (
     id: string,
-    patch: Partial<Pick<WorkflowRecord, 'name' | 'description' | 'tags' | 'seedPolicy'>>
+    patch: Partial<Pick<WorkflowRecord, 'name' | 'description' | 'tags' | 'seedPolicy' | 'loraStack'>>
   ) =>
     req<{ workflow: WorkflowRecord }>(`/api/workflows/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
+
+  resetWorkflow: (id: string) =>
+    req<{ workflow: WorkflowRecord; compiled: CompiledWorkflowSchema }>(`/api/workflows/${encodeURIComponent(id)}/reset`, {
+      method: 'POST',
+    }),
+
+  autoDetectInstance: () =>
+    req<{ found: boolean; instance?: ComfyInstance; latencyMs?: number; message?: string }>('/api/instances/auto-detect', {
+      method: 'POST',
+    }),
+
+  getSystemProxy: () => req<{ proxyUrl: string }>('/api/network/system-proxy'),
 
   getModels: () =>
     req<{
@@ -501,6 +513,12 @@ export const api = {
           baseUrl: string;
           apiKey: string;
           model: string;
+        };
+        network?: {
+          proxyUrl: string;
+          outputDir: string;
+          filenamePrefix: string;
+          closeAction: 'ask' | 'tray' | 'quit';
         };
         resolutionPresets: Array<{ id: string; label: string; w: number; h: number; builtin?: boolean }>;
       };
