@@ -86,6 +86,28 @@ export default function App() {
   );
   const [worksLightboxJobId, setWorksLightboxJobId] = useState<string | null>(null);
   const [tagPackDownloadTask, setTagPackDownloadTask] = useState<TrackedTask | null>(null);
+  const [closeModalOpen, setCloseModalOpen] = useState(false);
+  const [rememberCloseChoice, setRememberCloseChoice] = useState(false);
+
+  // Sync saved closeAction to Electron main process & subscribe to unified in-app close dialog
+  useEffect(() => {
+    type DesktopBridge = {
+      setCloseAction?: (a: string) => void;
+      confirmTray?: () => void;
+      confirmQuit?: () => void;
+      onCloseRequested?: (cb: () => void) => () => void;
+    };
+    const desktop = (window as unknown as { langbaiDesktop?: DesktopBridge }).langbaiDesktop;
+    void api.getAppConfig().then((r) => {
+      const action = r.appConfig?.network?.closeAction;
+      if (action) desktop?.setCloseAction?.(action);
+    }).catch(() => {});
+    const off = desktop?.onCloseRequested?.(() => {
+      setRememberCloseChoice(false);
+      setCloseModalOpen(true);
+    });
+    return () => { off?.(); };
+  }, []);
 
   useEffect(() => {
     const rootPx = SCALE_TO_PX[fontScale] ?? 16.8;
@@ -909,6 +931,94 @@ export default function App() {
                       </span>
                     </button>
                   ))}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Unified In-App Close Confirmation Modal (Replaces native Win32 dialog) */}
+      <AnimatePresence>
+        {closeModalOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.14 }}
+            onClick={() => setCloseModalOpen(false)}
+            className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 8 }}
+              transition={{ type: 'spring', stiffness: 380, damping: 30 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-2xl bg-panel border border-border-subtle shadow-2xl overflow-hidden"
+            >
+              <div className="px-5 pt-5 pb-3 space-y-1.5">
+                <h3 className="text-sm font-semibold text-ink-primary">关闭 Langbai ComfyUI Workbench</h3>
+                <p className="text-xs text-ink-muted leading-relaxed">
+                  希望如何关闭窗口？（可在「设置 → 音频与提示」中随时更改默认行为）
+                </p>
+              </div>
+
+              <div className="px-5 py-2 space-y-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const desktop = (window as unknown as {
+                      langbaiDesktop?: { setCloseAction?: (a: string) => void; confirmTray?: () => void };
+                    }).langbaiDesktop;
+                    if (rememberCloseChoice) {
+                      desktop?.setCloseAction?.('tray');
+                      await api.updateAppConfig({ network: { closeAction: 'tray' } }).catch(() => {});
+                    }
+                    setCloseModalOpen(false);
+                    desktop?.confirmTray?.();
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-medium text-left flex items-center justify-between transition-colors"
+                >
+                  <span>最小化到系统托盘（后台继续运行）</span>
+                  <span className="text-[11px] opacity-80">推荐</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const desktop = (window as unknown as {
+                      langbaiDesktop?: { setCloseAction?: (a: string) => void; confirmQuit?: () => void };
+                    }).langbaiDesktop;
+                    if (rememberCloseChoice) {
+                      desktop?.setCloseAction?.('quit');
+                      await api.updateAppConfig({ network: { closeAction: 'quit' } }).catch(() => {});
+                    }
+                    setCloseModalOpen(false);
+                    desktop?.confirmQuit?.();
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-surface-subtle hover:bg-rose-500/15 hover:text-rose-500 hover:border-rose-500/40 border border-border-subtle text-ink-primary text-xs font-medium text-left transition-colors"
+                >
+                  直接退出软件
+                </button>
+              </div>
+
+              <div className="px-5 py-3.5 mt-1 border-t border-border-subtle flex items-center justify-between text-xs">
+                <label className="inline-flex items-center gap-2 text-ink-muted cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={rememberCloseChoice}
+                    onChange={(e) => setRememberCloseChoice(e.target.checked)}
+                    className="rounded accent-accent"
+                  />
+                  <span>记住选择，不再询问</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setCloseModalOpen(false)}
+                  className="px-3 py-1 rounded-lg bg-surface-subtle hover:bg-surface-hover text-ink-secondary transition-colors"
+                >
+                  取消
+                </button>
               </div>
             </motion.div>
           </motion.div>

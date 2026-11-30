@@ -118,19 +118,9 @@ function createWindow(port: number) {
     }
     if (closeAction === 'ask') {
       e.preventDefault();
-      const choice = dialog.showMessageBoxSync(mainWindow!, {
-        type: 'question',
-        buttons: ['最小化到系统托盘（后台继续运行）', '直接退出软件', '取消'],
-        defaultId: 0,
-        cancelId: 2,
-        title: '关闭 Langbai ComfyUI Workbench',
-        message: '希望如何关闭窗口？（可在「设置 → 音频与提示」中更改默认行为）',
-      });
-      if (choice === 0) {
-        mainWindow?.hide();
-      } else if (choice === 1) {
-        isQuitting = true;
-        app.quit();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.show();
+        mainWindow.webContents.send('window:close-requested');
       }
     }
   });
@@ -168,6 +158,11 @@ ipcMain.on('window:toggle-maximize', () => {
   else mainWindow.maximize();
 });
 ipcMain.on('window:close', () => mainWindow?.close());
+ipcMain.on('window:confirm-tray', () => mainWindow?.hide());
+ipcMain.on('window:confirm-quit', () => {
+  isQuitting = true;
+  app.quit();
+});
 ipcMain.on('window:set-close-action', (_e, action: string) => {
   if (action === 'ask' || action === 'tray' || action === 'quit') closeAction = action;
 });
