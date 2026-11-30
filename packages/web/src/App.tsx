@@ -431,7 +431,7 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion={animationsEnabled ? 'user' : 'always'}>
-      <div className="min-h-screen flex flex-col">
+      <div className="h-screen overflow-hidden flex flex-col">
         <TelemetryBar
           activeInstance={snapshot.activeInstance}
           telemetry={snapshot.telemetry}
@@ -445,9 +445,9 @@ export default function App() {
           onGoSettings={() => setNav('settings')}
         />
 
-        <div className="flex-1 flex min-h-0">
+        <div className="flex-1 flex min-h-0 overflow-hidden">
           {/* High-Contrast Left Navigation Rail with Pinned Bottom Settings & Tactile Spring Motion */}
-          <aside className="w-16 sm:w-[96px] border-r studio-glass flex flex-col items-center justify-between py-3 shrink-0">
+          <aside className="w-16 sm:w-[96px] border-r studio-glass flex flex-col items-center justify-between py-3 shrink-0 h-full overflow-y-auto">
             <div className="flex flex-col items-center gap-1 w-full px-1.5">
               {navItems.map((item) => {
                 const Icon = item.icon;
@@ -468,7 +468,11 @@ export default function App() {
                     }`}
                   >
                     {active && (
-                      <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-blue-500" />
+                      <motion.span
+                        layoutId="nav-active-bar"
+                        transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                        className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-blue-500"
+                      />
                     )}
                     <Icon className="w-4 h-4" />
                     <span className="hidden sm:block whitespace-nowrap text-[11px]">{item.label}</span>
@@ -492,7 +496,11 @@ export default function App() {
                 }`}
               >
                 {nav === 'settings' && (
-                  <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-blue-500" />
+                  <motion.span
+                    layoutId="nav-active-bar"
+                    transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                    className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-blue-500"
+                  />
                 )}
                 <Settings className="w-4 h-4" />
                 <span className="hidden sm:block whitespace-nowrap text-[11px]">设置</span>

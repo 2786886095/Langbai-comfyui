@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
 import { X, Search, ChevronDown, ChevronRight, Sparkles, Database, Plus, ArrowUpDown } from 'lucide-react';
 import { api } from '../lib/api';
 
@@ -202,21 +203,29 @@ export const CapsuleTagBrowser: React.FC<Props> = ({ open, onClose, onInsertTag,
     };
   }, [open, mode, fullCategory, fullSort, fullPage, search]);
 
-  if (!open) return null;
-
   const activeGroup = CURATED_GROUPS.find((g) => g.id === activeGroupId) ?? CURATED_GROUPS[0];
   const isSearching = search.trim().length > 0;
   const totalPages = Math.max(1, Math.ceil(fullTotal / 30));
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-4xl h-[80vh] rounded-2xl bg-panel border border-border-subtle shadow-2xl flex flex-col overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={onClose}
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 8 }}
+            transition={{ type: 'spring', stiffness: 380, damping: 30 }}
+            className="w-full max-w-4xl h-[80vh] rounded-2xl bg-panel border border-border-subtle shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-border-subtle flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -437,7 +446,9 @@ export const CapsuleTagBrowser: React.FC<Props> = ({ open, onClose, onInsertTag,
             )}
           </div>
         )}
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

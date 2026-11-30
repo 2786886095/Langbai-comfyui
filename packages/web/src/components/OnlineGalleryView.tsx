@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
 import {
   Search,
   RefreshCw,
@@ -300,18 +301,19 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
         {/* All 8 Online Gallery Source Tabs */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
           {GALLERY_SOURCES.map((s) => (
-            <button
+            <motion.button
               key={s.id}
+              whileTap={{ scale: 0.96 }}
               type="button"
               onClick={() => switchSource(s.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium shrink-0 border transition-colors ${
+              className={`relative px-3 py-1.5 rounded-lg text-xs font-medium shrink-0 border transition-colors ${
                 source === s.id
                   ? 'bg-accent/15 border-accent text-accent'
                   : 'bg-surface-subtle border-border-subtle text-ink-secondary hover:text-ink-primary hover:bg-surface-hover'
               }`}
             >
               {s.label}
-            </button>
+            </motion.button>
           ))}
         </div>
 
@@ -561,12 +563,21 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
       </div>
 
       {/* AITag Detail Modal */}
+      <AnimatePresence>
       {(activeAitagWork || loadingDetail) && (
-        <div
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.15 }}
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setActiveAitagWork(null)}
         >
-          <div
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 8 }}
+            transition={{ type: 'spring', stiffness: 380, damping: 30 }}
             className="w-full max-w-5xl h-[86vh] rounded-2xl bg-panel border border-border-subtle shadow-2xl flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
@@ -666,17 +677,27 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
                 </div>
               </>
             )}
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* Unified Item Detail Modal (Danbooru / Safebooru / Gelbooru / QuickTag / NAX / TAGs·V4.5) */}
+      <AnimatePresence>
       {activeUnifiedItem && (
-        <div
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.15 }}
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setActiveUnifiedItem(null)}
         >
-          <div
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 8 }}
+            transition={{ type: 'spring', stiffness: 380, damping: 30 }}
             className="w-full max-w-5xl h-[86vh] rounded-2xl bg-panel border border-border-subtle shadow-2xl flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
@@ -797,9 +818,10 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
                 </div>
               </div>
             </div>
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       )}
+      </AnimatePresence>
     </div>
   );
 };

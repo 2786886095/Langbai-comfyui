@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
 import {
   Sparkles,
   Wand2,
@@ -320,57 +321,66 @@ export const PromptEditor: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* A4 Customizable Prompt Toolbar (max 5 pinned + More + Arrange) */}
-      <div className="flex items-center justify-between gap-1 flex-wrap">
-        <div className="flex items-center gap-1 flex-wrap">
-          {pinnedTools.map((id) => {
-            const meta = ALL_TOOLS.find((t) => t.id === id);
-            if (!meta) return null;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => runTool(id)}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors border ${
-                  id === 'capsule'
-                    ? 'bg-accent/10 border-accent/25 text-accent hover:bg-accent/20'
-                    : 'bg-surface-subtle border-border-subtle text-ink-secondary hover:text-ink-primary hover:bg-surface-hover'
-                }`}
-              >
-                {renderToolIcon(id)}
-                <span>{meta.label}</span>
-              </button>
-            );
-          })}
-
-          {preTranslateBackup !== null && (
-            <button
+      {/* A4 Customizable Prompt Toolbar (compact single-flow + non-clipping popover + spring animations) */}
+      <div className="flex items-center gap-1 flex-wrap relative">
+        {pinnedTools.map((id) => {
+          const meta = ALL_TOOLS.find((t) => t.id === id);
+          if (!meta) return null;
+          return (
+            <motion.button
+              key={id}
+              whileTap={{ scale: 0.95 }}
               type="button"
-              onClick={() => {
-                onChange(preTranslateBackup);
-                setPreTranslateBackup(null);
-                onNotify?.('已还原翻译前提示词');
-              }}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-amber-500/15 border border-amber-500/30 text-amber-500 hover:bg-amber-500/25"
+              onClick={() => runTool(id)}
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-medium transition-colors border ${
+                id === 'capsule'
+                  ? 'bg-accent/10 border-accent/25 text-accent hover:bg-accent/20'
+                  : 'bg-surface-subtle border-border-subtle text-ink-secondary hover:text-ink-primary hover:bg-surface-hover'
+              }`}
             >
-              <Undo2 className="w-3 h-3" />
-              翻译还原
-            </button>
-          )}
-        </div>
+              {renderToolIcon(id)}
+              <span>{meta.label}</span>
+            </motion.button>
+          );
+        })}
 
-        <div className="relative flex items-center gap-1">
-          <button
+        {preTranslateBackup !== null && (
+          <motion.button
+            initial={{ opacity: 0, scale: 0.92 }}
+            animate={{ opacity: 1, scale: 1 }}
+            whileTap={{ scale: 0.95 }}
             type="button"
-            onClick={() => { setMoreOpen((v) => !v); setArranging(false); }}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-surface-subtle hover:bg-surface-hover border border-border-subtle text-[11px] text-ink-secondary"
-            title="更多工具与布局自定义"
+            onClick={() => {
+              onChange(preTranslateBackup);
+              setPreTranslateBackup(null);
+              onNotify?.('已还原翻译前提示词');
+            }}
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-medium bg-amber-500/15 border border-amber-500/30 text-amber-500 hover:bg-amber-500/25"
           >
-            <MoreHorizontal className="w-3.5 h-3.5" />
-          </button>
+            <Undo2 className="w-3 h-3" />
+            翻译还原
+          </motion.button>
+        )}
 
+        <motion.button
+          whileTap={{ scale: 0.94 }}
+          type="button"
+          onClick={() => { setMoreOpen((v) => !v); setArranging(false); }}
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-surface-subtle hover:bg-surface-hover border border-border-subtle text-[11px] text-ink-secondary"
+          title="更多工具与布局自定义"
+        >
+          <MoreHorizontal className="w-3.5 h-3.5" />
+        </motion.button>
+
+        <AnimatePresence>
           {moreOpen && (
-            <div className="absolute right-0 top-full mt-1 z-30 w-52 rounded-xl bg-panel border border-border-subtle shadow-xl p-1.5 space-y-1">
+            <motion.div
+              initial={{ opacity: 0, y: -4, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -4, scale: 0.96 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 30 }}
+              className="absolute left-0 top-full mt-1.5 z-30 w-56 rounded-xl bg-panel border border-border-subtle shadow-2xl p-1.5 space-y-1"
+            >
               {!arranging ? (
                 <>
                   {overflowTools.map((t) => (
@@ -378,7 +388,7 @@ export const PromptEditor: React.FC<Props> = ({
                       key={t.id}
                       type="button"
                       onClick={() => runTool(t.id)}
-                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-ink-secondary hover:bg-surface-hover hover:text-ink-primary transition-colors"
                     >
                       {renderToolIcon(t.id)}
                       <span>{t.label}</span>
@@ -388,7 +398,7 @@ export const PromptEditor: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setArranging(true)}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-accent hover:bg-accent/10"
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-accent hover:bg-accent/10 transition-colors"
                   >
                     <Settings2 className="w-3.5 h-3.5" />
                     <span>自定义主栏工具 (最多5个)</span>
@@ -407,7 +417,7 @@ export const PromptEditor: React.FC<Props> = ({
                         key={t.id}
                         type="button"
                         onClick={() => swapTool(t.id)}
-                        className={`w-full flex items-center justify-between px-2 py-1 rounded-md text-xs ${
+                        className={`w-full flex items-center justify-between px-2 py-1 rounded-md text-xs transition-colors ${
                           isPinned ? 'bg-accent/15 text-accent' : 'bg-surface-subtle text-ink-secondary'
                         }`}
                       >
@@ -421,40 +431,48 @@ export const PromptEditor: React.FC<Props> = ({
                   })}
                 </div>
               )}
-            </div>
+            </motion.div>
           )}
-        </div>
+        </AnimatePresence>
       </div>
 
       {/* A5 Quick Preset Dropdown */}
-      {presetOpen && (
-        <div className="rounded-xl bg-panel border border-border-subtle shadow-lg p-2.5 space-y-1.5">
-          <div className="flex items-center justify-between text-[11px] text-ink-muted px-1">
-            <span>快速应用{isNegative ? '负面词' : '正面'}预设</span>
-            <button type="button" onClick={() => setPresetOpen(false)} className="text-accent">关闭</button>
-          </div>
-          {presets.length === 0 ? (
-            <div className="text-xs text-ink-muted px-1 py-2">暂无已保存预设</div>
-          ) : (
-            <div className="max-h-40 overflow-y-auto space-y-1">
-              {presets.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => {
-                    appendTag(p.prompt);
-                    setPresetOpen(false);
-                  }}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg bg-surface-subtle hover:bg-surface-hover text-xs"
-                >
-                  <div className="font-medium text-ink-primary">{p.name}</div>
-                  <div className="text-[11px] font-mono text-ink-muted truncate">{p.prompt}</div>
-                </button>
-              ))}
+      <AnimatePresence>
+        {presetOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: -4, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -4, scale: 0.98 }}
+            transition={{ type: 'spring', stiffness: 400, damping: 30 }}
+            className="rounded-xl bg-panel border border-border-subtle shadow-lg p-2.5 space-y-1.5"
+          >
+            <div className="flex items-center justify-between text-[11px] text-ink-muted px-1">
+              <span>快速应用{isNegative ? '负面词' : '正面'}预设</span>
+              <button type="button" onClick={() => setPresetOpen(false)} className="text-accent">关闭</button>
             </div>
-          )}
-        </div>
-      )}
+            {presets.length === 0 ? (
+              <div className="text-xs text-ink-muted px-1 py-2">暂无已保存预设</div>
+            ) : (
+              <div className="max-h-40 overflow-y-auto space-y-1">
+                {presets.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      appendTag(p.prompt);
+                      setPresetOpen(false);
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg bg-surface-subtle hover:bg-surface-hover text-xs transition-colors"
+                  >
+                    <div className="font-medium text-ink-primary">{p.name}</div>
+                    <div className="text-[11px] font-mono text-ink-muted truncate">{p.prompt}</div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Textarea */}
       <div className="relative">

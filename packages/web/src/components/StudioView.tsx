@@ -122,7 +122,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [zoom, setZoom] = useState(100);
   const [batchCount, setBatchCount] = useState(1);
   const [sweepOpen, setSweepOpen] = useState(false);
-  const [showGallery, setShowGallery] = useState(true);
+  const [showGallery, setShowGallery] = useState(false);
   const [galleryFilter, setGalleryFilter] = useState<'all' | 'fav'>('all');
   const [galleryLayout, setGalleryLayout] = useState<'list' | 'grid'>('list');
   const [showMetadata, setShowMetadata] = useState(false);
@@ -805,8 +805,8 @@ export const StudioView: React.FC<StudioViewProps> = ({
           </div>
         </div>
 
-        {/* Viewport Body */}
-        <div className="flex-1 flex min-h-0">
+        {/* Viewport Body (Center canvas stays 100% static; right gallery floats leftward as an overlay) */}
+        <div className="flex-1 flex min-h-0 relative overflow-hidden">
           <div
             onWheel={(e) => {
               if (e.ctrlKey) {
@@ -886,29 +886,37 @@ export const StudioView: React.FC<StudioViewProps> = ({
             )}
 
             {/* Generation Metadata Floating Drawer */}
-            {showMetadata && activeJob && activeJob.paramsSummary && (
-              <div className="absolute bottom-4 left-4 right-4 max-w-2xl mx-auto studio-card p-4 shadow-2xl space-y-2.5 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold">生成参数快照 ({activeJob.workflowName})</span>
-                  <button
-                    type="button"
-                    onClick={() => void onReuseJob(activeJob.id)}
-                    className="btn-primary rounded px-2.5 py-1 text-xs inline-flex items-center gap-1"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    一键复用全部参数
-                  </button>
-                </div>
-                <div className="grid grid-cols-2 gap-2 max-h-36 overflow-y-auto">
-                  {activeJob.paramsSummary.map((p) => (
-                    <div key={p.id} className="rounded bg-zinc-100 dark:bg-obsidian-850 px-2.5 py-1.5">
-                      <div className="text-[10px] text-zinc-500 dark:text-[#9AA1B2]">{p.label}</div>
-                      <div className="font-mono text-xs truncate">{p.value}</div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+            <AnimatePresence>
+              {showMetadata && activeJob && activeJob.paramsSummary && (
+                <motion.div
+                  initial={{ opacity: 0, y: 14, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 12, scale: 0.98 }}
+                  transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+                  className="absolute bottom-4 left-4 right-4 max-w-2xl mx-auto studio-card p-4 shadow-2xl space-y-2.5 text-xs z-10"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">生成参数快照 ({activeJob.workflowName})</span>
+                    <button
+                      type="button"
+                      onClick={() => void onReuseJob(activeJob.id)}
+                      className="btn-primary rounded px-2.5 py-1 text-xs inline-flex items-center gap-1"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      一键复用全部参数
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 max-h-36 overflow-y-auto">
+                    {activeJob.paramsSummary.map((p) => (
+                      <div key={p.id} className="rounded bg-zinc-100 dark:bg-obsidian-850 px-2.5 py-1.5">
+                        <div className="text-[10px] text-zinc-500 dark:text-[#9AA1B2]">{p.label}</div>
+                        <div className="font-mono text-xs truncate">{p.value}</div>
+                      </div>
+                    ))}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
             {activeJob && (activeJob.status === 'running' || activeJob.status === 'queued') && (
               <div className="absolute bottom-0 inset-x-0 h-1 bg-zinc-300 dark:bg-obsidian-700">
@@ -920,18 +928,25 @@ export const StudioView: React.FC<StudioViewProps> = ({
             )}
           </div>
 
-          {/* RIGHT LIGHTROOM-STYLE GALLERY & QUEUE LIST (Resizable + Grid/List Toggle) */}
-          {showGallery && (
-            <>
-              <div
-                onMouseDown={startGalleryResize}
-                title="左右拖拽调整图库面板宽度"
-                className="hidden lg:block w-1 cursor-col-resize bg-transparent hover:bg-blue-500/60 transition-colors shrink-0"
-              />
-              <aside
-                style={{ width: galleryWidth }}
-                className="border-l bg-white dark:bg-obsidian-900 flex flex-col shrink-0"
+          {/* RIGHT FLOATING GALLERY & QUEUE DRAWER (Expands leftward over canvas without shifting preview image) */}
+          <AnimatePresence>
+            {showGallery && (
+              <motion.div
+                initial={{ x: '100%', opacity: 0.35 }}
+                animate={{ x: 0, opacity: 1 }}
+                exit={{ x: '100%', opacity: 0 }}
+                transition={{ type: 'spring', stiffness: 360, damping: 34 }}
+                className="absolute top-0 right-0 bottom-0 z-20 flex shadow-2xl"
               >
+                <div
+                  onMouseDown={startGalleryResize}
+                  title="左右拖拽调整图库面板宽度"
+                  className="hidden lg:block w-1.5 cursor-col-resize bg-transparent hover:bg-blue-500/60 transition-colors shrink-0"
+                />
+                <aside
+                  style={{ width: galleryWidth }}
+                  className="border-l border-border-subtle bg-panel/95 backdrop-blur-md flex flex-col shrink-0 h-full"
+                >
                 <div className="px-3.5 py-2.5 border-b flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-zinc-900 dark:text-[#F3F4F6] truncate">
                     图库与队列 ({filteredJobs.length})
@@ -1092,8 +1107,9 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 )}
                 </div>
               </aside>
-            </>
+            </motion.div>
           )}
+          </AnimatePresence>
         </div>
       </section>
 
