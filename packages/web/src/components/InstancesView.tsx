@@ -228,8 +228,10 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
                       )}
                     </div>
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold truncate">{inst.name}</div>
-                      <div className="text-[11px] font-mono text-zinc-400 truncate">{inst.url}</div>
+                      <div className="text-xs font-semibold truncate" title={inst.name}>{inst.name}</div>
+                      <div className="text-[11px] font-mono text-zinc-400 truncate">
+                        {inst.url || (inst.type === 'colab' ? '云端 Colab（待绑定地址）' : '未配置地址')}
+                      </div>
                     </div>
                   </div>
 

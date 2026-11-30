@@ -142,6 +142,11 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [lightboxJobId, setLightboxJobId] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const lastCompletedIdRef = useRef<string | null>(null);
+  const paramScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    paramScrollRef.current?.scrollTo({ top: 0 });
+  }, [mode]);
 
   // Resolution preset list (synced with backend /api/config & MCP)
   const [resPresets, setResPresets] = useState(DEFAULT_ASPECT_PRESETS);
@@ -348,7 +353,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
         const file = e.dataTransfer.files?.[0];
         if (file) void handleImportFile(file);
       }}
-      className="relative flex flex-col lg:flex-row h-[calc(100vh-48px)] -m-4 sm:-m-6"
+      className="relative flex flex-col lg:flex-row h-[calc(100vh-48px)] -m-4 sm:-m-6 overflow-hidden min-w-0"
     >
       {/* Drag-and-Drop Overlay for .json and ComfyUI .png */}
       {dragOver && (
@@ -524,7 +529,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
         </div>
 
         {/* Scrollable Parameter List */}
-        <div className="flex-1 overflow-y-auto px-4 py-2">
+        <div ref={paramScrollRef} className="flex-1 overflow-y-auto px-4 py-2">
           {mode === 'focus' && widthParam && heightParam && (
             <div className="py-2.5 border-b border-zinc-200 dark:border-obsidian-700/70 space-y-2">
               <div className="flex items-center justify-between text-xs">
@@ -966,7 +971,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
       )}
 
       {/* CENTER CANVAS VIEWPORT */}
-      <section className="flex-1 flex flex-col min-w-0 bg-[#ECEEF2] dark:bg-obsidian-950">
+      <section className="flex-1 flex flex-col min-w-0 overflow-hidden bg-[#ECEEF2] dark:bg-obsidian-950">
         {/* Canvas Toolbar */}
         <div className="h-11 border-b bg-white dark:bg-obsidian-900 px-4 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2 text-xs text-zinc-700 dark:text-[#D5D9E4] min-w-0">

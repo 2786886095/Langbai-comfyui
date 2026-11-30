@@ -170,14 +170,17 @@ export async function nodeHttpGet(
     '';
 
   const autoProxy = explicitProxy || (await detectReachableLocalProxy());
+  const reqHeaders = { Connection: 'close', ...headers };
   try {
-    return await singleHttpGet(urlStr, headers, autoProxy, timeoutMs, redirects);
+    return await singleHttpGet(urlStr, reqHeaders, autoProxy, timeoutMs, redirects);
   } catch (err) {
     // If proxy failed (e.g. stale port), retry direct (allows TUN/VPN to route)
     if (autoProxy) {
-      return singleHttpGet(urlStr, headers, '', timeoutMs, redirects);
+      return singleHttpGet(urlStr, reqHeaders, '', timeoutMs, redirects);
     }
-    throw err;
+    // Retry once on transient TLS / socket reset
+    await new Promise((r) => setTimeout(r, 250));
+    return singleHttpGet(urlStr, reqHeaders, '', timeoutMs, redirects);
   }
 }
 

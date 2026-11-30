@@ -563,13 +563,13 @@ export default function App() {
           </aside>
 
         {/* Main Workspace Canvas */}
-        <main className="flex-1 p-4 sm:p-6 overflow-y-auto">
+        <main className="flex-1 p-4 sm:p-6 overflow-y-auto overflow-x-hidden min-w-0">
           <motion.div
             key={nav}
             initial={{ opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
-            className="max-w-[1680px] mx-auto h-full"
+            className="w-full max-w-[1680px] mx-auto h-full min-w-0"
           >
             {nav === 'studio' && (
               <ErrorBoundary scopeName="创作台">

@@ -486,7 +486,10 @@ export const PromptLibraryView: React.FC<Props> = ({
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-ink-primary truncate">{entry.title}</div>
                       <div className="text-[11px] text-ink-muted truncate">
-                        {entry.section} · {CODEX_CATEGORIES[entry.category] ?? entry.category}
+                        {(() => {
+                          const catLabel = CODEX_CATEGORIES[entry.category] ?? entry.category;
+                          return entry.section === catLabel ? entry.section : `${entry.section} · ${catLabel}`;
+                        })()}
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
@@ -507,7 +510,7 @@ export const PromptLibraryView: React.FC<Props> = ({
                       </button>
                     </div>
                   </div>
-                  <div className="text-xs font-mono text-ink-secondary bg-surface-subtle rounded-lg p-2 break-all">
+                  <div className="text-xs font-mono text-ink-secondary bg-surface-subtle rounded-lg p-2 break-words whitespace-pre-wrap">
                     {entry.prompt}
                   </div>
                 </div>

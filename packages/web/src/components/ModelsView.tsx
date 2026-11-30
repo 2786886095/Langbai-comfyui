@@ -352,7 +352,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ onToast }) => {
         <button
           type="button"
           onClick={() => setCategory('all')}
-          className={`rounded-md px-3 py-1.5 text-xs font-medium border transition-colors ${
+          className={`rounded-md px-2.5 py-1 text-[11px] font-medium border transition-colors whitespace-nowrap ${
             category === 'all'
               ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-300'
               : 'btn-secondary'
@@ -367,7 +367,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ onToast }) => {
               key={c.id}
               type="button"
               onClick={() => setCategory(c.id)}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium border transition-colors ${
+              className={`rounded-md px-2.5 py-1 text-[11px] font-medium border transition-colors whitespace-nowrap ${
                 category === c.id
                   ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-300'
                   : 'btn-secondary'

@@ -130,11 +130,11 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({
         <table className="w-full text-left border-collapse text-xs">
           <thead>
             <tr className="border-b bg-zinc-50 dark:bg-obsidian-850 text-zinc-600 dark:text-[#B4B8C4]">
-              <th className="py-2.5 px-4 font-medium">工作流名称</th>
-              <th className="py-2.5 px-4 font-medium">标签</th>
-              <th className="py-2.5 px-4 font-medium">节点数</th>
-              <th className="py-2.5 px-4 font-medium">更新时间</th>
-              <th className="py-2.5 px-4 font-medium text-right">操作</th>
+              <th className="py-2.5 px-4 font-medium whitespace-nowrap">工作流名称</th>
+              <th className="py-2.5 px-4 font-medium whitespace-nowrap">标签</th>
+              <th className="py-2.5 px-4 font-medium whitespace-nowrap">节点数</th>
+              <th className="py-2.5 px-4 font-medium whitespace-nowrap">更新时间</th>
+              <th className="py-2.5 px-4 font-medium text-right whitespace-nowrap">操作</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-200 dark:divide-obsidian-700/70">

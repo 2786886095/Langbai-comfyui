@@ -68,8 +68,18 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
         setQuery('');
       }
     };
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+        setQuery('');
+      }
+    };
     window.addEventListener('mousedown', onClickOutside);
-    return () => window.removeEventListener('mousedown', onClickOutside);
+    window.addEventListener('keydown', onEscape);
+    return () => {
+      window.removeEventListener('mousedown', onClickOutside);
+      window.removeEventListener('keydown', onEscape);
+    };
   }, [open, searchable]);
 
   const selectValue = (next: string) => {

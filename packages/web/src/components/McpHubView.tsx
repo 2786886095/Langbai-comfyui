@@ -100,6 +100,7 @@ export const McpHubView: React.FC<McpHubViewProps> = ({ events, onToast }) => {
     }
   };
 
+  const serverOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:3900';
   const mcpConfigJson = JSON.stringify(
     {
       mcpServers: {
@@ -107,7 +108,7 @@ export const McpHubView: React.FC<McpHubViewProps> = ({ events, onToast }) => {
           command: 'node',
           args: ['./packages/mcp-server/dist/index.js'],
           env: {
-            LANGBAI_SERVER_URL: 'http://127.0.0.1:3900',
+            LANGBAI_SERVER_URL: serverOrigin,
           },
         },
       },
@@ -163,7 +164,7 @@ export const McpHubView: React.FC<McpHubViewProps> = ({ events, onToast }) => {
         <div className="studio-card p-5 space-y-3">
           <div className="flex items-center gap-2 text-xs font-semibold">
             <Terminal className="w-3.5 h-3.5 text-zinc-400" />
-            已开放的 MCP 工具清单 (16 项全权能力)
+            已开放的 MCP 工具清单 ({MCP_TOOLS.length} 项全权能力)
           </div>
           <div className="divide-y">
             {MCP_TOOLS.map((t) => (

@@ -147,7 +147,7 @@ export class MultiGalleryClient {
       case 'quicktag':
         return this.searchQuickTag(query, params.collectionId || '', page, pageSize, Boolean(params.safeOnly));
       case 'nax':
-        return this.searchNax(query, params.collectionId || '', page);
+        return this.searchNax(query, params.collectionId || '', page, pageSize);
       case 'tags-gallery':
         return this.searchTagsGallery(params.category || 'artist', query, page, pageSize, params.sort || 'score');
       case 'artist-ranking':
@@ -501,7 +501,7 @@ export class MultiGalleryClient {
     };
   }
 
-  private async searchNax(query: string, collectionId: string, page: number): Promise<UnifiedGalleryPage> {
+  private async searchNax(query: string, collectionId: string, page: number, pageSize: number): Promise<UnifiedGalleryPage> {
     const activeCol = collectionId || NAX_COLLECTIONS[0].id;
     const collections = NAX_COLLECTIONS.map((c) => ({
       id: c.id,
@@ -509,14 +509,12 @@ export class MultiGalleryClient {
       model: c.model,
     }));
 
-    const key = `nax:v2:${activeCol}:${page}`;
+    // Fetch NAX chapter 1 (contains ~300-400 items) and slice cleanly into pageSize=24 chunks
+    // so the browser never floods 400 concurrent image proxy requests at once.
+    const key = `nax:v3:${activeCol}:1`;
     const parsed = await getCached(key, 10 * 60_000, async () => {
       const u = new URL('https://nax.moe/');
       u.searchParams.set('gallery', activeCol);
-      if (page > 1) {
-        u.searchParams.set('sort', 'date');
-        u.searchParams.set('page', String(page));
-      }
       const res = await nodeHttpGet(u.toString(), {
         Accept: 'text/html',
         'User-Agent': USER_AGENT,
@@ -564,33 +562,22 @@ export class MultiGalleryClient {
         });
       }
 
-      let maxPage = page;
-      for (const a of html.matchAll(/<a\b[^>]{0,1000}>/gi)) {
-        if (!getAttr(a[0], 'class').split(/\s+/).includes('page-link')) continue;
-        const href = getAttr(a[0], 'href');
-        try {
-          const linkUrl = new URL(href, 'https://nax.moe/');
-          const pNum = Number(linkUrl.searchParams.get('page'));
-          if (Number.isInteger(pNum) && pNum > maxPage) maxPage = pNum;
-        } catch {
-          // ignore
-        }
-      }
-
-      return { items, maxPage };
+      return { items };
     });
 
     const q = query.toLowerCase();
     const filtered = q ? parsed.items.filter((x) => x.title.toLowerCase().includes(q)) : parsed.items;
+    const start = (page - 1) * pageSize;
+    const slice = filtered.slice(start, start + pageSize);
 
     return {
       source: 'nax',
       page,
-      pageSize: filtered.length || 24,
+      pageSize,
       total: filtered.length,
-      hasMore: page < parsed.maxPage,
+      hasMore: start + slice.length < filtered.length,
       collections,
-      items: filtered,
+      items: slice,
     };
   }
 
@@ -688,14 +675,16 @@ export class MultiGalleryClient {
   }
 
   private async searchArtistRanking(query: string, page: number, pageSize: number): Promise<UnifiedGalleryPage> {
-    const key = `artists:${query}:${page}:${pageSize}`;
+    const key = `artists:v2:${query}:${page}:${pageSize}`;
     return getCached(key, 10 * 60_000, async () => {
-      const u = new URL('https://danbooru.donmai.us/artists.json');
+      // Danbooru tags.json with category=1 (Artist) returns real post_count sorted descending!
+      const u = new URL('https://danbooru.donmai.us/tags.json');
       u.searchParams.set('page', String(page));
       u.searchParams.set('limit', String(pageSize));
-      u.searchParams.set('search[order]', 'post_count');
-      u.searchParams.set('search[is_deleted]', 'false');
-      if (query) u.searchParams.set('search[any_name_matches]', `*${query.replaceAll(' ', '_')}*`);
+      u.searchParams.set('search[category]', '1');
+      u.searchParams.set('search[order]', 'count');
+      u.searchParams.set('search[hide_empty]', 'yes');
+      if (query) u.searchParams.set('search[name_matches]', `*${query.replaceAll(' ', '_')}*`);
 
       const res = await nodeHttpGet(u.toString(), {
         Accept: 'application/json',
@@ -707,20 +696,20 @@ export class MultiGalleryClient {
       }
       const rows = JSON.parse(res.body.toString('utf-8')) as Array<Record<string, unknown>>;
       const items: UnifiedGalleryItem[] = rows.map((a) => {
-        const name = String(a.name || '').replaceAll('_', ' ');
-        const otherNames = Array.isArray(a.other_names) ? (a.other_names as string[]).slice(0, 4).join(' · ') : '';
+        const rawName = String(a.name || '');
+        const name = rawName.replaceAll('_', ' ');
         return {
           source: 'artist-ranking',
           id: String(a.id),
           kind: 'artist',
           title: name,
-          author: otherNames || `Danbooru Artist #${a.id}`,
+          author: `Danbooru 画师标签 · ${rawName}`,
           previewUrl: '',
           displayUrl: '',
           downloadUrl: '',
           postCount: Number(a.post_count || 0),
           prompt: name,
-          sourceUrl: `https://danbooru.donmai.us/posts?tags=${encodeURIComponent(String(a.name || ''))}`,
+          sourceUrl: `https://danbooru.donmai.us/posts?tags=${encodeURIComponent(rawName)}`,
         };
       });
 
