@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Play,
@@ -24,6 +24,7 @@ import {
   Grid2x2,
   ExternalLink,
   SlidersHorizontal,
+  Columns2,
 } from 'lucide-react';
 import {
   extractComfyMetadataFromPng,
@@ -35,6 +36,7 @@ import {
 } from '@langbai/core';
 import { ParamControl } from './ParamControl';
 import { SweepModal } from './SweepModal';
+import { CompareSlider } from './CompareSlider';
 
 interface StudioViewProps {
   workflows: WorkflowRecord[];
@@ -103,7 +105,21 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [showGallery, setShowGallery] = useState(true);
   const [galleryFilter, setGalleryFilter] = useState<'all' | 'fav'>('all');
   const [showMetadata, setShowMetadata] = useState(false);
+  const [compareMode, setCompareMode] = useState(false);
+  const [compareBId, setCompareBId] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
+
+  // Global Ctrl+Enter shortcut to run the active workflow immediately
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !isRunning) {
+        e.preventDefault();
+        onRun(batchCount);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isRunning, batchCount, onRun]);
 
   // Resizable left inspector width (persisted!)
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
@@ -476,6 +492,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                         param={p}
                         onChange={onUpdateParam}
                         onTogglePin={onTogglePin}
+                        hideLabelWhenMatchesNode
                       />
                     ))}
                   </div>
@@ -542,6 +559,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 <>
                   <Play className="w-3.5 h-3.5 fill-current" />
                   运行工作流 {batchCount > 1 ? `(连续 ${batchCount} 张)` : ''}
+                  <span className="text-[10px] font-mono opacity-75 ml-1">Ctrl+↵</span>
                 </>
               )}
             </motion.button>
@@ -597,6 +615,22 @@ export const StudioView: React.FC<StudioViewProps> = ({
               </button>
             )}
 
+            {jobs.filter((j) => j.outputs.length > 0).length >= 2 && (
+              <button
+                type="button"
+                onClick={() => setCompareMode((v) => !v)}
+                className={`rounded border px-2 py-1 text-xs inline-flex items-center gap-1 ${
+                  compareMode
+                    ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-300'
+                    : 'btn-secondary'
+                }`}
+                title="拖动滑块左右对比两张生成结果"
+              >
+                <Columns2 className="w-3 h-3" />
+                A/B 对比
+              </button>
+            )}
+
             {activeJob?.outputs?.[0] && (
               <a
                 href={activeJob.outputs[0].url}
@@ -626,7 +660,23 @@ export const StudioView: React.FC<StudioViewProps> = ({
         {/* Viewport Body */}
         <div className="flex-1 flex min-h-0">
           <div className="flex-1 flex flex-col items-center justify-center p-6 overflow-auto relative">
-            {activeJob && activeJob.outputs.length > 0 ? (
+            {compareMode && activeJob?.outputs?.[0] ? (
+              (() => {
+                const withImgs = jobs.filter((j) => j.outputs.length > 0);
+                const jobB =
+                  withImgs.find((j) => j.id === compareBId) ||
+                  withImgs.find((j) => j.id !== activeJob.id) ||
+                  activeJob;
+                return (
+                  <CompareSlider
+                    imageAUrl={activeJob.outputs[0].url}
+                    labelA={activeJob.sweepLabel || activeJob.outputs[0].filename}
+                    imageBUrl={jobB.outputs[0].url}
+                    labelB={jobB.sweepLabel || jobB.outputs[0].filename}
+                  />
+                );
+              })()
+            ) : activeJob && activeJob.outputs.length > 0 ? (
               <div className="flex flex-col items-center gap-3">
                 <motion.img
                   key={activeJob.outputs[0].url}
@@ -804,6 +854,24 @@ export const StudioView: React.FC<StudioViewProps> = ({
                               title="复用此图参数"
                             >
                               <RotateCcw className="w-3 h-3" />
+                            </button>
+                          )}
+                          {job.outputs.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setCompareBId(job.id);
+                                setCompareMode(true);
+                              }}
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                                compareBId === job.id && compareMode
+                                  ? 'bg-blue-500/20 text-blue-500'
+                                  : 'text-zinc-400 hover:text-blue-500 hover:bg-zinc-200 dark:hover:bg-obsidian-800'
+                              }`}
+                              title="设为 A/B 对比图 B"
+                            >
+                              对比B
                             </button>
                           )}
                           <button

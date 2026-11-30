@@ -60,13 +60,16 @@ async function startEmbeddedServer(): Promise<number> {
 }
 
 function createWindow(port: number) {
+  const appBase = app.isPackaged ? app.getAppPath() : path.resolve(__dirname, '..');
+  const iconPath = path.join(appBase, 'assets', 'icon.png');
   mainWindow = new BrowserWindow({
     width: 1380,
     height: 860,
     minWidth: 1024,
     minHeight: 680,
     frame: false,
-    backgroundColor: '#0B0B0D',
+    icon: iconPath,
+    backgroundColor: '#16181D',
     show: false,
     title: 'Langbai ComfyUI Workbench',
     webPreferences: {

@@ -31,6 +31,7 @@ import { comfyWsBridge } from './comfy-ws.js';
 import { collectSystemTelemetry } from './telemetry.js';
 import { kernelManager } from './kernel-manager.js';
 import { colabManager } from './colab-manager.js';
+import { localModelDownloader } from './model-downloader.js';
 
 const PORT = Number(process.env.LANGBAI_PORT || 3900);
 const CLIENT_ID = `langbai-workbench-${crypto.randomUUID().slice(0, 8)}`;
@@ -55,6 +56,10 @@ function broadcast(type: string, payload: unknown): void {
 
 kernelManager.subscribe((task) => {
   broadcast('kernel:progress', task);
+});
+
+localModelDownloader.subscribe((tasks) => {
+  broadcast('models:downloads', tasks);
 });
 
 comfyWsBridge.setListener((ev) => {
@@ -549,7 +554,36 @@ app.get('/api/models', (_req, res) => {
     total: items.length,
     categories: categories.map((c) => ({ id: c.id, label: c.label })),
     models: items,
+    downloads: localModelDownloader.list(),
   });
+});
+
+app.get('/api/models/downloads', (_req, res) => {
+  res.json({ downloads: localModelDownloader.list() });
+});
+
+app.post('/api/models/download', async (req, res) => {
+  const { url, targetDir, filename } = req.body as {
+    url?: string;
+    targetDir?: string;
+    filename?: string;
+  };
+  if (!url?.trim()) {
+    res.status(400).json({ error: 'url is required' });
+    return;
+  }
+  const managed = store.getState().instances.find((i) => i.type === 'local-managed');
+  const modelsRoot = managed?.localPath
+    ? path.join(managed.localPath, 'models')
+    : path.resolve(process.cwd(), '../../data/comfyui-local/models');
+  const task = await localModelDownloader.startDownload(
+    modelsRoot,
+    url,
+    targetDir || 'checkpoints',
+    filename,
+    store.getKernelSettings()
+  );
+  res.json(task);
 });
 
 // ---- Nodes / Plugins Introspection (/object_info) ----

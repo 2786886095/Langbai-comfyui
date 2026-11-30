@@ -1,28 +1,55 @@
 import React, { useEffect, useState } from 'react';
-import { Search, RefreshCw, HardDrive, Cloud, FolderOpen, Box } from 'lucide-react';
+import {
+  Search,
+  RefreshCw,
+  HardDrive,
+  Cloud,
+  FolderOpen,
+  Box,
+  Download,
+  CheckCircle2,
+  AlertCircle,
+} from 'lucide-react';
 import { api } from '../lib/api';
 
 interface ModelsViewProps {
   onToast: (msg: string) => void;
 }
 
+const POPULAR_MODELS = [
+  {
+    name: 'Flux.1 Dev (FP8)',
+    filename: 'flux1-dev-fp8.safetensors',
+    targetDir: 'diffusion_models',
+    url: 'https://huggingface.co/Comfy-Org/flux1-dev/resolve/main/flux1-dev-fp8.safetensors',
+  },
+  {
+    name: 'Flux.1 Schnell (FP8)',
+    filename: 'flux1-schnell-fp8.safetensors',
+    targetDir: 'diffusion_models',
+    url: 'https://huggingface.co/Comfy-Org/flux1-schnell/resolve/main/flux1-schnell-fp8.safetensors',
+  },
+  {
+    name: 'T5-XXL Text Encoder (FP8)',
+    filename: 't5xxl_fp8_e4m3fn.safetensors',
+    targetDir: 'text_encoders',
+    url: 'https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/t5xxl_fp8_e4m3fn.safetensors',
+  },
+  {
+    name: 'Flux VAE (ae.safetensors)',
+    filename: 'ae.safetensors',
+    targetDir: 'vae',
+    url: 'https://huggingface.co/black-forest-labs/FLUX.1-schnell/resolve/main/ae.safetensors',
+  },
+];
+
 export const ModelsView: React.FC<ModelsViewProps> = ({ onToast }) => {
   const [loading, setLoading] = useState(false);
   const [category, setCategory] = useState('all');
   const [search, setSearch] = useState('');
-  const [data, setData] = useState<{
-    modelsRoot: string;
-    total: number;
-    categories: Array<{ id: string; label: string }>;
-    models: Array<{
-      name: string;
-      category: string;
-      categoryLabel: string;
-      source: 'local-disk' | 'comfy-api';
-      sizeMb?: number;
-      path?: string;
-    }>;
-  } | null>(null);
+  const [dlUrl, setDlUrl] = useState('');
+  const [dlDir, setDlDir] = useState('checkpoints');
+  const [data, setData] = useState<Awaited<ReturnType<typeof api.getModels>> | null>(null);
 
   const loadModels = async () => {
     setLoading(true);
@@ -38,7 +65,21 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ onToast }) => {
 
   useEffect(() => {
     void loadModels();
+    const timer = setInterval(() => {
+      void api.getModels().then(setData).catch(() => {});
+    }, 3000);
+    return () => clearInterval(timer);
   }, []);
+
+  const triggerDownload = async (url: string, targetDir: string, filename?: string) => {
+    try {
+      await api.downloadLocalModel(url, targetDir, filename);
+      onToast(`已开始下载模型到本机 models/${targetDir}（自动遵循镜像加速设置）`);
+      await loadModels();
+    } catch (err) {
+      onToast(`下载失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
 
   const filtered = (data?.models ?? []).filter((m) => {
     if (category !== 'all' && m.category !== category) return false;
@@ -46,13 +87,15 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ onToast }) => {
     return true;
   });
 
+  const downloads = data?.downloads ?? [];
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold text-zinc-900 dark:text-[#F3F4F6]">模型库管理</h2>
           <p className="text-xs text-zinc-600 dark:text-[#B4B8C4] font-mono">
-            自动汇总本机托管目录与当前在线 ComfyUI 的全部模型 ({data?.total ?? 0} 个)
+            自动汇总本机托管目录与在线 ComfyUI 模型 ({data?.total ?? 0} 个) · 支持直链一键下载到本地
           </p>
         </div>
 
@@ -76,6 +119,112 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ onToast }) => {
             重新扫描
           </button>
         </div>
+      </div>
+
+      {/* Local Model Downloader Bar + Quick Popular Models */}
+      <div className="studio-card p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-semibold flex items-center gap-1.5">
+            <Download className="w-3.5 h-3.5 text-blue-500" />
+            下载模型到本机目录（支持 HuggingFace 国内镜像自动改写）
+          </span>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!dlUrl.trim()) return;
+              await triggerDownload(dlUrl.trim(), dlDir);
+              setDlUrl('');
+            }}
+            className="flex flex-wrap items-center gap-2"
+          >
+            <select
+              value={dlDir}
+              onChange={(e) => setDlDir(e.target.value)}
+              className="rounded-md border border-zinc-300 dark:border-obsidian-700 bg-zinc-50 dark:bg-obsidian-850 px-2.5 py-1.5 text-xs font-mono"
+            >
+              <option value="checkpoints">checkpoints</option>
+              <option value="diffusion_models">diffusion_models</option>
+              <option value="loras">loras</option>
+              <option value="vae">vae</option>
+              <option value="text_encoders">text_encoders</option>
+              <option value="controlnet">controlnet</option>
+              <option value="upscale_models">upscale_models</option>
+            </select>
+            <input
+              type="url"
+              value={dlUrl}
+              onChange={(e) => setDlUrl(e.target.value)}
+              placeholder="粘贴 HuggingFace / Civitai 模型直链..."
+              className="w-72 rounded-md border border-zinc-300 dark:border-obsidian-700 bg-zinc-50 dark:bg-obsidian-850 px-3 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+            />
+            <button type="submit" className="btn-primary rounded-md px-3.5 py-1.5 text-xs font-medium">
+              开始下载
+            </button>
+          </form>
+        </div>
+
+        {/* Curated Quick-Download Presets */}
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-zinc-500 dark:text-[#9AA1B2]">常用推荐：</span>
+          {POPULAR_MODELS.map((pm) => (
+            <button
+              key={pm.filename}
+              type="button"
+              onClick={() => void triggerDownload(pm.url, pm.targetDir, pm.filename)}
+              className="btn-secondary rounded px-2.5 py-1 text-[11px] inline-flex items-center gap-1"
+            >
+              <Download className="w-3 h-3 text-blue-500" />
+              {pm.name}
+            </button>
+          ))}
+        </div>
+
+        {/* Active Local Downloads Queue */}
+        {downloads.length > 0 && (
+          <div className="space-y-2 pt-2 border-t">
+            {downloads.map((dl) => (
+              <div
+                key={dl.id}
+                className="rounded-md border bg-zinc-50 dark:bg-obsidian-850 p-2.5 space-y-1.5 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {dl.status === 'completed' ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    ) : dl.status === 'failed' ? (
+                      <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                    )}
+                    <span className="font-mono font-medium truncate">{dl.filename}</span>
+                    <span className="rounded bg-zinc-200 dark:bg-obsidian-800 px-1.5 py-0.5 text-[10px] font-mono">
+                      models/{dl.targetDir}
+                    </span>
+                  </div>
+                  <span className="font-mono text-[11px] text-zinc-500 dark:text-[#9AA1B2] shrink-0">
+                    {dl.status === 'completed'
+                      ? '已完成'
+                      : dl.status === 'failed'
+                      ? `失败: ${dl.error}`
+                      : `${dl.progress}% · ${dl.speedMbps} MB/s`}
+                  </span>
+                </div>
+                <div className="h-1.5 rounded-full bg-zinc-200 dark:bg-obsidian-700 overflow-hidden">
+                  <div
+                    style={{ width: `${dl.progress}%` }}
+                    className={`h-full transition-all ${
+                      dl.status === 'completed'
+                        ? 'bg-emerald-500'
+                        : dl.status === 'failed'
+                        ? 'bg-rose-500'
+                        : 'bg-blue-500'
+                    }`}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Category Filter Tabs */}
@@ -119,7 +268,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ onToast }) => {
               当前分类下未扫描到模型文件
             </div>
             <p className="text-xs text-zinc-500 dark:text-[#9AA1B2] max-w-md mx-auto">
-              连接运行中的本机 / 远程 / Colab ComfyUI 后会自动列出远端全部模型；或在「实例与 Colab」中下载安装托管内核并放入模型文件。
+              可直接在上方点击常用模型一键下载，或连接在线 ComfyUI / 配置外部共享模型目录。
             </p>
           </div>
         ) : (

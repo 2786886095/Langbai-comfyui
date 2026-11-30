@@ -1,10 +1,22 @@
 import React, { useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Dices, Pin, PinOff, Upload, Code2, Lock, Unlock, Trash2, Brush } from 'lucide-react';
+import { Dices, Pin, PinOff, Upload, Code2, Lock, Unlock, Trash2, Brush, Tag } from 'lucide-react';
 import type { CompiledParam } from '@langbai/core';
 import { api } from '../lib/api';
 import { SearchableSelect } from './SearchableSelect';
 import { MaskEditorModal } from './MaskEditorModal';
+
+const POSITIVE_CHIPS = [
+  { label: '柔光摄影', text: 'soft directional studio daylight, natural shadows' },
+  { label: '中画幅质感', text: 'Hasselblad medium format, crisp micro-texture, 85mm' },
+  { label: '电影色调', text: 'subtle Kodak Portra color grading, cinematic depth of field' },
+  { label: '极简建筑', text: 'minimalist architectural composition, clean geometry' },
+];
+
+const NEGATIVE_CHIPS = [
+  { label: '通用防崩', text: 'lowres, blurry, artifacts, watermark, text, jpeg artifacts' },
+  { label: '人像防畸形', text: 'bad anatomy, extra fingers, deformed hands, mutated' },
+];
 
 function adjustPromptWeight(
   text: string,
@@ -33,6 +45,7 @@ interface ParamControlProps {
   onChange: (paramId: string, value: unknown) => void;
   onTogglePin?: (paramId: string, pinned: boolean) => void;
   showNodeBadge?: boolean;
+  hideLabelWhenMatchesNode?: boolean;
 }
 
 export const ParamControl: React.FC<ParamControlProps> = ({
@@ -40,11 +53,13 @@ export const ParamControl: React.FC<ParamControlProps> = ({
   onChange,
   onTogglePin,
   showNodeBadge = false,
+  hideLabelWhenMatchesNode = false,
 }) => {
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [seedLocked, setSeedLocked] = useState(false);
   const [maskOpen, setMaskOpen] = useState(false);
+  const [showChips, setShowChips] = useState(false);
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -66,7 +81,10 @@ export const ParamControl: React.FC<ParamControlProps> = ({
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="text-xs font-medium text-zinc-900 dark:text-[#ECEFF5] truncate">
-            {param.controlType === 'prompt'
+            {hideLabelWhenMatchesNode &&
+            (param.controlType === 'prompt' || param.controlType === 'negative-prompt')
+              ? param.label
+              : param.controlType === 'prompt'
               ? param.nodeTitle || '正向提示词'
               : param.controlType === 'negative-prompt'
               ? param.nodeTitle || '负向提示词'
@@ -81,16 +99,31 @@ export const ParamControl: React.FC<ParamControlProps> = ({
             )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {(param.controlType === 'prompt' || param.controlType === 'negative-prompt') && (
-            <button
-              type="button"
-              onClick={() => onChange(param.id, '')}
-              title="清空提示词"
-              className="text-zinc-500 dark:text-[#9AA1B2] hover:text-rose-500 transition-colors"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setShowChips((v) => !v)}
+                title="插入常用提示词片段"
+                className={`rounded px-1.5 py-0.5 text-[11px] inline-flex items-center gap-1 transition-colors ${
+                  showChips
+                    ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
+                    : 'text-zinc-500 dark:text-[#9AA1B2] hover:bg-zinc-200 dark:hover:bg-obsidian-800'
+                }`}
+              >
+                <Tag className="w-3 h-3" />
+                词库
+              </button>
+              <button
+                type="button"
+                onClick={() => onChange(param.id, '')}
+                title="清空提示词"
+                className="text-zinc-500 dark:text-[#9AA1B2] hover:text-rose-500 transition-colors p-0.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </>
           )}
           {param.controlType === 'number-slider' && (
             <span className="font-mono text-xs font-semibold text-blue-600 dark:text-blue-400">
@@ -116,7 +149,25 @@ export const ParamControl: React.FC<ParamControlProps> = ({
 
       {/* Control Input */}
       {(param.controlType === 'prompt' || param.controlType === 'negative-prompt') && (
-        <div className="space-y-1">
+        <div className="space-y-1.5">
+          {showChips && (
+            <div className="flex flex-wrap gap-1.5 pb-1">
+              {(param.controlType === 'negative-prompt' ? NEGATIVE_CHIPS : POSITIVE_CHIPS).map((c) => (
+                <button
+                  key={c.label}
+                  type="button"
+                  onClick={() => {
+                    const cur = String(param.value ?? '').trim();
+                    const next = cur ? `${cur}, ${c.text}` : c.text;
+                    onChange(param.id, next);
+                  }}
+                  className="rounded border border-zinc-300 dark:border-obsidian-700 bg-zinc-100 dark:bg-obsidian-850 px-2 py-0.5 text-[11px] text-zinc-700 dark:text-[#D5D9E4] hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-300 transition-colors"
+                >
+                  + {c.label}
+                </button>
+              ))}
+            </div>
+          )}
           <textarea
             rows={param.controlType === 'prompt' ? 5 : 2}
             value={String(param.value ?? '')}

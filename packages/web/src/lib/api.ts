@@ -193,7 +193,24 @@ export const api = {
         sizeMb?: number;
         path?: string;
       }>;
+      downloads: Array<{
+        id: string;
+        filename: string;
+        targetDir: string;
+        url: string;
+        progress: number;
+        speedMbps: number;
+        etaSeconds: number;
+        status: 'queued' | 'downloading' | 'completed' | 'failed';
+        error?: string;
+      }>;
     }>('/api/models'),
+
+  downloadLocalModel: (url: string, targetDir: string, filename?: string) =>
+    req('/api/models/download', {
+      method: 'POST',
+      body: JSON.stringify({ url, targetDir, filename }),
+    }),
 
   searchNodes: (search = '', refresh = false) =>
     req<{

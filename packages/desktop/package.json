@@ -21,10 +21,12 @@
     "files": [
       "dist/**/*",
       "bundled/**/*",
+      "assets/**/*",
       "package.json"
     ],
     "asar": false,
     "win": {
+      "icon": "assets/icon.ico",
       "target": [
         {
           "target": "portable",

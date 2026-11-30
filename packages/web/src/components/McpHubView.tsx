@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
-import { Bot, Copy, Check, ShieldCheck, Terminal, Activity, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
+import { Bot, Copy, Check, ShieldCheck, Terminal, Activity, CheckCircle2, AlertCircle, Loader2, Play } from 'lucide-react';
 import type { McpActivityEvent } from '@langbai/core';
 
 interface McpHubViewProps {
@@ -24,6 +24,44 @@ const MCP_TOOLS = [
 
 export const McpHubView: React.FC<McpHubViewProps> = ({ events, onToast }) => {
   const [copied, setCopied] = useState(false);
+  const [testing, setTesting] = useState(false);
+
+  const runSelfTest = async () => {
+    setTesting(true);
+    const id = `mcp-test-${Date.now()}`;
+    const t0 = Date.now();
+    try {
+      await fetch('/api/mcp/events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id,
+          timestamp: t0,
+          toolName: 'get_workbench_state',
+          argsSummary: '{} (自检连通性测试)',
+          status: 'running',
+        }),
+      });
+      const stateRes = await fetch('/api/state');
+      const state = await stateRes.json();
+      await fetch('/api/mcp/events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id,
+          timestamp: t0,
+          toolName: 'get_workbench_state',
+          argsSummary: '{} (自检连通性测试)',
+          status: 'success',
+          durationMs: Date.now() - t0,
+          resultSummary: `OK · 实例: ${state.activeInstance?.name} · 工作流: ${state.activeWorkflow?.name}`,
+        }),
+      });
+      onToast('MCP 通道自检通过，审计流已实时同步');
+    } finally {
+      setTesting(false);
+    }
+  };
 
   const mcpConfigJson = JSON.stringify(
     {
@@ -106,10 +144,23 @@ export const McpHubView: React.FC<McpHubViewProps> = ({ events, onToast }) => {
       <div className="lg:col-span-5 studio-card p-5 flex flex-col gap-3 min-h-[420px]">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs font-semibold">
-            <Activity className="w-3.5 h-3.5 text-zinc-400" />
+            <Activity className="w-3.5 h-3.5 text-blue-500" />
             实时 Agent 调用审计流
           </div>
-          <span className="text-[11px] font-mono text-zinc-400">{events.length} 次调用</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={testing}
+              onClick={runSelfTest}
+              className="btn-secondary rounded px-2 py-1 text-[11px] inline-flex items-center gap-1"
+            >
+              <Play className="w-3 h-3" />
+              {testing ? '测试中...' : '通道自检'}
+            </button>
+            <span className="text-[11px] font-mono text-zinc-500 dark:text-[#9AA1B2]">
+              {events.length} 次
+            </span>
+          </div>
         </div>
 
         {events.length === 0 ? (

@@ -1,0 +1,140 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { Readable } from 'node:stream';
+import type { ColabDownloadTask, KernelSettings } from '@langbai/core';
+
+type DownloadListener = (tasks: ColabDownloadTask[]) => void;
+
+class LocalModelDownloader {
+  private tasks: ColabDownloadTask[] = [];
+  private listeners = new Set<DownloadListener>();
+
+  subscribe(fn: DownloadListener): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  private emit(): void {
+    const snap = [...this.tasks];
+    for (const l of this.listeners) l(snap);
+  }
+
+  list(): ColabDownloadTask[] {
+    return this.tasks;
+  }
+
+  private rewriteUrlForMirror(url: string, settings?: KernelSettings): string {
+    if (settings?.useCnMirror && settings.hfMirrorUrl) {
+      return url.replace(/^https:\/\/huggingface\.co/i, settings.hfMirrorUrl.replace(/\/+$/, ''));
+    }
+    return url;
+  }
+
+  async startDownload(
+    modelsRoot: string,
+    rawUrl: string,
+    targetDir: string,
+    filename?: string,
+    settings?: KernelSettings
+  ): Promise<ColabDownloadTask> {
+    const resolvedName =
+      filename?.trim() ||
+      rawUrl.split('/').pop()?.split('?')[0] ||
+      `model_${Date.now()}.safetensors`;
+    const downloadUrl = this.rewriteUrlForMirror(rawUrl.trim(), settings);
+
+    const task: ColabDownloadTask = {
+      id: `local-dl-${crypto.randomUUID().slice(0, 8)}`,
+      filename: resolvedName,
+      targetDir: targetDir || 'checkpoints',
+      url: downloadUrl,
+      progress: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      speedMbps: 0,
+      etaSeconds: 0,
+      status: 'queued',
+    };
+
+    this.tasks.unshift(task);
+    if (this.tasks.length > 30) this.tasks = this.tasks.slice(0, 30);
+    this.emit();
+
+    void this.runDownload(task, modelsRoot);
+    return task;
+  }
+
+  private async runDownload(task: ColabDownloadTask, modelsRoot: string): Promise<void> {
+    const destDir = path.join(modelsRoot, task.targetDir);
+    fs.mkdirSync(destDir, { recursive: true });
+    const destPath = path.join(destDir, task.filename);
+    const tempPath = `${destPath}.part`;
+
+    try {
+      task.status = 'downloading';
+      this.emit();
+
+      const res = await fetch(task.url, {
+        headers: { 'User-Agent': 'Langbai-ComfyUI-Workbench/1.0' },
+      });
+      if (!res.ok || !res.body) {
+        throw new Error(`HTTP ${res.status} ${res.statusText}`);
+      }
+
+      const total = Number(res.headers.get('content-length') || 0);
+      task.totalBytes = Number.isFinite(total) ? total : 0;
+
+      const writer = fs.createWriteStream(tempPath);
+      const reader = Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream);
+      const t0 = Date.now();
+      let downloaded = 0;
+      let lastEmit = 0;
+
+      await new Promise<void>((resolve, reject) => {
+        reader.on('data', (chunk: Buffer) => {
+          downloaded += chunk.length;
+          const now = Date.now();
+          if (now - lastEmit > 400) {
+            lastEmit = now;
+            const elapsedSec = Math.max(0.05, (now - t0) / 1000);
+            const bps = downloaded / elapsedSec;
+            task.downloadedBytes = downloaded;
+            task.speedMbps = Number((bps / (1024 * 1024)).toFixed(2));
+            if (task.totalBytes > 0) {
+              task.progress = Math.min(99.9, Number(((downloaded / task.totalBytes) * 100).toFixed(1)));
+              task.etaSeconds = Math.ceil(Math.max(0, task.totalBytes - downloaded) / Math.max(1, bps));
+            }
+            this.emit();
+          }
+        });
+        reader.on('error', reject);
+        writer.on('error', reject);
+        writer.on('finish', resolve);
+        reader.pipe(writer);
+      });
+
+      fs.renameSync(tempPath, destPath);
+      task.downloadedBytes = downloaded;
+      task.totalBytes = task.totalBytes || downloaded;
+      task.progress = 100;
+      task.speedMbps = 0;
+      task.etaSeconds = 0;
+      task.status = 'completed';
+      this.emit();
+    } catch (err) {
+      try {
+        if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+      } catch {
+        // ignore cleanup error
+      }
+      task.status = 'failed';
+      task.error = err instanceof Error ? err.message : String(err);
+      task.speedMbps = 0;
+      task.etaSeconds = 0;
+      this.emit();
+    }
+  }
+}
+
+export const localModelDownloader = new LocalModelDownloader();

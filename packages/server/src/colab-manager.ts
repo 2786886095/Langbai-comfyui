@@ -71,6 +71,16 @@ class ColabManager {
           const consumedCredits = Number((cfg.initialUsedCredits + sessionCost).toFixed(2));
           const remainingCredits = Math.max(0, Number((cfg.totalCredits - consumedCredits).toFixed(2)));
 
+          // Auto-shutdown credit guard: prevent accidental credit drain!
+          if (
+            data.runtimeActive !== false &&
+            cfg.autoShutdownThresholdCredits !== undefined &&
+            cfg.autoShutdownThresholdCredits > 0 &&
+            remainingCredits <= cfg.autoShutdownThresholdCredits
+          ) {
+            void this.shutdownRuntime(instance);
+          }
+
           return {
             instanceId: instance.id,
             connected: true,
