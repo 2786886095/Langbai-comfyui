@@ -145,3 +145,21 @@ test('Kernel settings persistence and MCP audit event recording work cleanly', a
   const list = await (await fetch(`${BASE_URL}/api/mcp/events`)).json();
   assert.ok(list.events.some((e) => e.id === 'ev-test-1'));
 });
+
+test('PATCH /api/workflows/:id persists rename and seedPolicy cleanly', async () => {
+  const state = await (await fetch(`${BASE_URL}/api/state`)).json();
+  const wfId = state.activeWorkflow.id;
+
+  const patch = await fetch(`${BASE_URL}/api/workflows/${wfId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Renamed Pro Workflow', seedPolicy: 'increment' }),
+  });
+  assert.equal(patch.status, 200);
+  const { workflow } = await patch.json();
+  assert.equal(workflow.name, 'Renamed Pro Workflow');
+  assert.equal(workflow.seedPolicy, 'increment');
+
+  const models = await (await fetch(`${BASE_URL}/api/models`)).json();
+  assert.ok(Array.isArray(models.downloads));
+});

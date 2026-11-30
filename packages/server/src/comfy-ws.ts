@@ -6,6 +6,7 @@ export interface ComfyLiveProgressEvent {
   nodeId?: string;
   step?: number;
   maxSteps?: number;
+  previewDataUrl?: string;
   error?: string;
 }
 
@@ -37,11 +38,23 @@ class ComfyWsBridge {
       this.ws = socket;
       this.connectedInstanceId = instance.id;
 
-      socket.on('message', (raw) => {
+      socket.on('message', (raw, isBinary) => {
         try {
+          // ComfyUI sends binary preview frames: [uint32 eventType (1=PREVIEW)][uint32 format (1=JPEG,2=PNG)][image bytes]
+          if (isBinary && Buffer.isBuffer(raw) && raw.length > 8) {
+            const eventType = raw.readUInt32BE(0);
+            const imgFormat = raw.readUInt32BE(4);
+            if (eventType === 1 && (imgFormat === 1 || imgFormat === 2)) {
+              const mime = imgFormat === 2 ? 'image/png' : 'image/jpeg';
+              const b64 = raw.subarray(8).toString('base64');
+              this.onProgress({ previewDataUrl: `data:${mime};base64,${b64}` });
+            }
+            return;
+          }
+
           if (typeof raw !== 'string' && !Buffer.isBuffer(raw)) return;
           const text = raw.toString('utf-8');
-          if (!text.startsWith('{')) return; // Ignore binary preview frames
+          if (!text.startsWith('{')) return;
           const msg = JSON.parse(text) as { type: string; data?: Record<string, unknown> };
           const data = msg.data ?? {};
 

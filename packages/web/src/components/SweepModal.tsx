@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Grid2x2, Play, X } from 'lucide-react';
 import type { CompiledParam } from '@langbai/core';
+import { SearchableSelect } from './SearchableSelect';
 
 interface SweepModalProps {
   open: boolean;
@@ -131,24 +132,19 @@ export const SweepModal: React.FC<SweepModalProps> = ({
         </p>
 
         <div className="space-y-3 text-xs">
-          <label className="block space-y-1.5">
+          <div className="block space-y-1.5">
             <span className="font-medium">选择对比参数</span>
-            <select
+            <SearchableSelect
               value={target?.id || ''}
-              onChange={(e) => {
-                const next = sweepable.find((p) => p.id === e.target.value);
-                setSelectedId(e.target.value);
+              options={sweepable.map((p) => ({ value: p.id, label: `${p.label} (${p.nodeTitle})` }))}
+              onChange={(val) => {
+                const next = sweepable.find((p) => p.id === val);
+                setSelectedId(val);
                 setRawValues(suggestValuesForParam(next));
               }}
-              className="w-full rounded-md border border-zinc-300 dark:border-obsidian-700 bg-zinc-50 dark:bg-obsidian-850 px-3 py-2 text-xs font-mono"
-            >
-              {sweepable.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label} ({p.nodeTitle})
-                </option>
-              ))}
-            </select>
-          </label>
+              allowCustom={false}
+            />
+          </div>
 
           <label className="block space-y-1.5">
             <span className="font-medium">候选值列表（用逗号分隔，最多 12 组）</span>

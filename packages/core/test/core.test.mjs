@@ -109,3 +109,24 @@ test('extractComfyMetadataFromPng parses binary PNG tEXt prompt chunk', () => {
   assert.ok(meta.prompt);
   assert.equal(meta.prompt['1'].class_type, 'SaveImage');
 });
+
+test('normalizeWorkflowJson resolves chained Reroute nodes seamlessly', () => {
+  const uiGraph = {
+    nodes: [
+      { id: 1, type: 'CheckpointLoaderSimple', widgets_values: ['flux.safetensors'], inputs: [] },
+      { id: 10, type: 'Reroute', inputs: [{ name: '', link: 100 }] },
+      { id: 11, type: 'Reroute', inputs: [{ name: '', link: 101 }] },
+      { id: 2, type: 'KSampler', widgets_values: [42, 'fixed', 20, 7, 'euler', 'normal', 1], inputs: [{ name: 'model', link: 102 }] },
+    ],
+    links: [
+      [100, 1, 0, 10, 0, 'MODEL'],
+      [101, 10, 0, 11, 0, 'MODEL'],
+      [102, 11, 0, 2, 0, 'MODEL'],
+    ],
+  };
+
+  const { prompt } = normalizeWorkflowJson(uiGraph);
+  assert.equal(prompt['10'], undefined, 'Reroute nodes should be stripped');
+  assert.equal(prompt['11'], undefined, 'Reroute nodes should be stripped');
+  assert.deepEqual(prompt['2'].inputs.model, ['1', 0], 'KSampler should link directly to CheckpointLoaderSimple');
+});

@@ -41,6 +41,9 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
   const [toast, setToast] = useState<string | null>(null);
+  const [livePreviewUrl, setLivePreviewUrl] = useState<string | null>(null);
+  const [undoStack, setUndoStack] = useState<Array<Record<string, unknown>>>([]);
+  const [redoStack, setRedoStack] = useState<Array<Record<string, unknown>>>([]);
   const debounceTimer = useRef<number | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -79,66 +82,114 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  // Exponential-backoff auto-reconnecting WebSocket for live telemetry, MCP sync, jobs & denoising preview
   useEffect(() => {
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+    let ws: WebSocket | null = null;
+    let closedByCleanup = false;
+    let retryMs = 1000;
+    let retryTimer: number | null = null;
 
-    ws.onmessage = (event) => {
-      try {
-        const msg = JSON.parse(event.data) as { type: string; payload: unknown };
-        setSnapshot((prev) => {
-          if (!prev) return prev;
-          switch (msg.type) {
-            case 'telemetry:system':
-              return { ...prev, telemetry: msg.payload as SystemTelemetry };
-            case 'telemetry:colab':
-              return { ...prev, colabTelemetry: msg.payload as ColabTelemetry };
-            case 'workflow:updated':
-            case 'workflow:activated': {
-              const p = msg.payload as {
-                workflow: WorkbenchSnapshot['activeWorkflow'];
-                compiled: WorkbenchSnapshot['compiledSchema'];
-              };
-              return {
-                ...prev,
-                activeWorkflow: p.workflow,
-                activeWorkflowId: p.workflow.id,
-                compiledSchema: p.compiled,
-              };
-            }
-            case 'job:updated': {
-              const job = msg.payload as ExecutionJob;
-              const exists = prev.jobs.some((j) => j.id === job.id);
-              const jobs = exists
-                ? prev.jobs.map((j) => (j.id === job.id ? job : j))
-                : [job, ...prev.jobs];
-              return { ...prev, jobs };
-            }
-            case 'mcp:event': {
-              const ev = msg.payload as McpActivityEvent;
-              const exists = prev.mcpEvents.some((e) => e.id === ev.id);
-              const mcpEvents = exists
-                ? prev.mcpEvents.map((e) => (e.id === ev.id ? ev : e))
-                : [ev, ...prev.mcpEvents];
-              return { ...prev, mcpEvents };
-            }
-            case 'kernel:progress':
-              return { ...prev, kernelTask: msg.payload as KernelTaskProgress };
-            default:
-              return prev;
+    const connect = () => {
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+
+      ws.onopen = () => {
+        if (retryMs > 1000) {
+          void loadState();
+        }
+        retryMs = 1000;
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data) as { type: string; payload: unknown };
+          if (msg.type === 'job:preview') {
+            const p = msg.payload as { dataUrl?: string };
+            if (p.dataUrl) setLivePreviewUrl(p.dataUrl);
+            return;
           }
-        });
-      } catch {
-        // ignore
-      }
+          setSnapshot((prev) => {
+            if (!prev) return prev;
+            switch (msg.type) {
+              case 'telemetry:system':
+                return { ...prev, telemetry: msg.payload as SystemTelemetry };
+              case 'telemetry:colab':
+                return { ...prev, colabTelemetry: msg.payload as ColabTelemetry };
+              case 'workflow:updated':
+              case 'workflow:activated': {
+                const p = msg.payload as {
+                  workflow: WorkbenchSnapshot['activeWorkflow'];
+                  compiled: WorkbenchSnapshot['compiledSchema'];
+                };
+                return {
+                  ...prev,
+                  activeWorkflow: p.workflow,
+                  activeWorkflowId: p.workflow.id,
+                  compiledSchema: p.compiled,
+                };
+              }
+              case 'job:updated': {
+                const job = msg.payload as ExecutionJob;
+                if (job.status === 'completed' || job.status === 'failed' || job.status === 'interrupted') {
+                  setLivePreviewUrl(null);
+                }
+                const exists = prev.jobs.some((j) => j.id === job.id);
+                const jobs = exists
+                  ? prev.jobs.map((j) => (j.id === job.id ? job : j))
+                  : [job, ...prev.jobs];
+                return { ...prev, jobs };
+              }
+              case 'mcp:event': {
+                const ev = msg.payload as McpActivityEvent;
+                const exists = prev.mcpEvents.some((e) => e.id === ev.id);
+                const mcpEvents = exists
+                  ? prev.mcpEvents.map((e) => (e.id === ev.id ? ev : e))
+                  : [ev, ...prev.mcpEvents];
+                return { ...prev, mcpEvents };
+              }
+              case 'kernel:progress':
+                return { ...prev, kernelTask: msg.payload as KernelTaskProgress };
+              default:
+                return prev;
+            }
+          });
+        } catch {
+          // ignore
+        }
+      };
+
+      ws.onclose = () => {
+        if (closedByCleanup) return;
+        retryTimer = window.setTimeout(() => {
+          retryMs = Math.min(8000, retryMs * 2);
+          connect();
+        }, retryMs);
+      };
     };
 
-    return () => ws.close();
-  }, []);
+    connect();
+    return () => {
+      closedByCleanup = true;
+      if (retryTimer) window.clearTimeout(retryTimer);
+      ws?.close();
+    };
+  }, [loadState]);
 
-  const applyLocalOverrides = (overrides: Record<string, unknown>) => {
+  const applyLocalOverrides = (overrides: Record<string, unknown>, recordHistory = true) => {
     setSnapshot((prev) => {
       if (!prev) return prev;
+      if (recordHistory) {
+        const prevValues: Record<string, unknown> = {};
+        const allPrev = Object.values(prev.compiledSchema.groups).flat();
+        for (const key of Object.keys(overrides)) {
+          const found = allPrev.find((p) => p.id === key);
+          if (found) prevValues[key] = found.value;
+        }
+        if (Object.keys(prevValues).length > 0) {
+          setUndoStack((s) => [...s.slice(-29), prevValues]);
+          setRedoStack([]);
+        }
+      }
       const updateList = (list: typeof prev.compiledSchema.pinnedParams) =>
         list.map((p) => (Object.prototype.hasOwnProperty.call(overrides, p.id) ? { ...p, value: overrides[p.id] } : p));
       const newGroups = { ...prev.compiledSchema.groups };
@@ -163,6 +214,36 @@ export default function App() {
     debounceTimer.current = window.setTimeout(() => {
       void api.updateParams(overrides);
     }, 150);
+  };
+
+  const handleUndo = () => {
+    if (undoStack.length === 0 || !snapshot) return;
+    const last = undoStack[undoStack.length - 1];
+    const currentForRedo: Record<string, unknown> = {};
+    const allCur = Object.values(snapshot.compiledSchema.groups).flat();
+    for (const k of Object.keys(last)) {
+      const found = allCur.find((p) => p.id === k);
+      if (found) currentForRedo[k] = found.value;
+    }
+    setUndoStack((s) => s.slice(0, -1));
+    setRedoStack((s) => [...s.slice(-29), currentForRedo]);
+    applyLocalOverrides(last, false);
+    showToast('已撤销上一次参数修改');
+  };
+
+  const handleRedo = () => {
+    if (redoStack.length === 0 || !snapshot) return;
+    const next = redoStack[redoStack.length - 1];
+    const currentForUndo: Record<string, unknown> = {};
+    const allCur = Object.values(snapshot.compiledSchema.groups).flat();
+    for (const k of Object.keys(next)) {
+      const found = allCur.find((p) => p.id === k);
+      if (found) currentForUndo[k] = found.value;
+    }
+    setRedoStack((s) => s.slice(0, -1));
+    setUndoStack((s) => [...s.slice(-29), currentForUndo]);
+    applyLocalOverrides(next, false);
+    showToast('已重做参数修改');
   };
 
   const handleTogglePin = async (paramId: string, pinned: boolean) => {
@@ -270,7 +351,25 @@ export default function App() {
                   missingNodes={snapshot.missingNodes ?? []}
                   jobs={snapshot.jobs}
                   isRunning={isRunning}
+                  livePreviewUrl={livePreviewUrl}
+                  canUndo={undoStack.length > 0}
+                  canRedo={redoStack.length > 0}
+                  onUndo={handleUndo}
+                  onRedo={handleRedo}
+                  onChangeSeedPolicy={async (policy) => {
+                    await api.updateWorkflowMeta(snapshot.activeWorkflow.id, { seedPolicy: policy });
+                    await loadState();
+                    showToast(
+                      policy === 'fixed'
+                        ? '种子策略：固定不变'
+                        : policy === 'increment'
+                        ? '种子策略：每次递增 +1'
+                        : '种子策略：每次自动随机'
+                    );
+                  }}
                   onSelectWorkflow={async (id) => {
+                    setUndoStack([]);
+                    setRedoStack([]);
                     const res = await api.activateWorkflow(id);
                     setSnapshot((prev) =>
                       prev

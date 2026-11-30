@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Cpu,
@@ -18,6 +18,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import type { ColabTelemetry, ComfyInstance, SystemTelemetry } from '@langbai/core';
+import { Sparkline } from './Sparkline';
 
 declare global {
   interface Window {
@@ -50,9 +51,18 @@ export const TelemetryBar: React.FC<TelemetryBarProps> = ({
   onGoInstances,
 }) => {
   const [showHardwareDrawer, setShowHardwareDrawer] = useState(false);
+  const [cpuHist, setCpuHist] = useState<number[]>([]);
+  const [gpuHist, setGpuHist] = useState<number[]>([]);
   const desktop = typeof window !== 'undefined' ? window.langbaiDesktop : undefined;
 
   const primaryGpu = telemetry?.gpus?.[0];
+  useEffect(() => {
+    if (!telemetry) return;
+    setCpuHist((prev) => [...prev.slice(-29), telemetry.cpuUsagePercent]);
+    if (primaryGpu) {
+      setGpuHist((prev) => [...prev.slice(-29), primaryGpu.utilizationPercent]);
+    }
+  }, [telemetry?.timestamp]);
   const vramPct =
     primaryGpu && primaryGpu.vramTotalMb > 0
       ? Math.round((primaryGpu.vramUsedMb / primaryGpu.vramTotalMb) * 100)
@@ -194,6 +204,11 @@ export const TelemetryBar: React.FC<TelemetryBarProps> = ({
                         className="h-full rounded-full bg-blue-500"
                       />
                     </div>
+                    {cpuHist.length > 1 && (
+                      <div className="mt-1.5">
+                        <Sparkline values={cpuHist} color="#3B82F6" height={22} />
+                      </div>
+                    )}
                   </div>
 
                   <div>
@@ -233,6 +248,11 @@ export const TelemetryBar: React.FC<TelemetryBarProps> = ({
                           className="h-full rounded-full bg-amber-500"
                         />
                       </div>
+                      {gpuHist.length > 1 && (
+                        <div className="mt-1.5">
+                          <Sparkline values={gpuHist} color="#F59E0B" height={22} />
+                        </div>
+                      )}
                     </div>
                   )}
 

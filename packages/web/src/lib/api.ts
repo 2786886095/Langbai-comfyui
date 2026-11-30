@@ -180,6 +180,15 @@ export const api = {
       method: 'POST',
     }),
 
+  updateWorkflowMeta: (
+    id: string,
+    patch: Partial<Pick<WorkflowRecord, 'name' | 'description' | 'tags' | 'seedPolicy'>>
+  ) =>
+    req<{ workflow: WorkflowRecord }>(`/api/workflows/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
   getModels: () =>
     req<{
       modelsRoot: string;

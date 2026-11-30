@@ -63,6 +63,10 @@ localModelDownloader.subscribe((tasks) => {
 });
 
 comfyWsBridge.setListener((ev) => {
+  if (ev.previewDataUrl) {
+    broadcast('job:preview', { dataUrl: ev.previewDataUrl });
+    return;
+  }
   if (!ev.promptId) return;
   const job = store.getState().jobs.find((j) => j.promptId === ev.promptId);
   if (!job) return;
@@ -464,6 +468,25 @@ app.delete('/api/workflows/:id', (req, res) => {
   res.json({ ok: true });
 });
 
+app.patch('/api/workflows/:id', (req, res) => {
+  const wf = store.getState().workflows.find((w) => w.id === req.params.id);
+  if (!wf) {
+    res.status(404).json({ error: 'Workflow not found' });
+    return;
+  }
+  const { name, description, tags, seedPolicy } = req.body as Partial<WorkflowRecord>;
+  if (typeof name === 'string' && name.trim()) wf.name = name.trim();
+  if (typeof description === 'string') wf.description = description.trim();
+  if (Array.isArray(tags)) wf.tags = tags.map(String).filter(Boolean);
+  if (seedPolicy === 'fixed' || seedPolicy === 'randomize' || seedPolicy === 'increment') {
+    wf.seedPolicy = seedPolicy;
+  }
+  wf.updatedAt = Date.now();
+  store.upsertWorkflow(wf);
+  broadcast('state:changed', { workflows: store.getState().workflows });
+  res.json({ workflow: wf });
+});
+
 app.post('/api/workflows/:id/duplicate', (req, res) => {
   const src = store.getState().workflows.find((w) => w.id === req.params.id);
   if (!src) {
@@ -648,10 +671,34 @@ app.post('/api/execute', async (req, res) => {
   } else {
     const count = Math.max(1, Math.min(8, Number(batchCount) || 1));
     const seedParam = schema.groups.sampling.find((p) => p.controlType === 'seed');
+    const policy = activeWorkflow.seedPolicy || 'randomize';
+    const baseSeed = Number(seedParam?.value ?? 0);
+
     for (let i = 0; i < count; i++) {
       const nextOverrides: Record<string, unknown> = { ...(overrides || {}) };
-      if (i > 0 && seedParam) {
-        nextOverrides[seedParam.id] = Math.floor(Math.random() * 9999999999);
+      const hasExplicitSeed =
+        seedParam &&
+        (Object.prototype.hasOwnProperty.call(nextOverrides, seedParam.id) ||
+          Object.prototype.hasOwnProperty.call(nextOverrides, 'seed'));
+
+      if (seedParam && !hasExplicitSeed) {
+        if (policy === 'randomize' && (i > 0 || triggeredBy === 'user')) {
+          const rnd = Math.floor(Math.random() * 9999999999);
+          nextOverrides[seedParam.id] = rnd;
+          // Also persist latest seed back to workflow for transparency when single run
+          if (i === 0 && count === 1 && activeWorkflow.prompt[seedParam.nodeId]?.inputs) {
+            activeWorkflow.prompt[seedParam.nodeId].inputs[seedParam.inputKey] = rnd;
+            store.upsertWorkflow(activeWorkflow);
+          }
+        } else if (policy === 'increment') {
+          const nextSeed = baseSeed + i + 1;
+          nextOverrides[seedParam.id] = nextSeed;
+          if (i === count - 1 && activeWorkflow.prompt[seedParam.nodeId]?.inputs) {
+            activeWorkflow.prompt[seedParam.nodeId].inputs[seedParam.inputKey] = nextSeed;
+            store.upsertWorkflow(activeWorkflow);
+          }
+        }
+        // If policy === 'fixed', keep exact baseSeed unchanged!
       }
       runs.push({
         runOverrides: nextOverrides,

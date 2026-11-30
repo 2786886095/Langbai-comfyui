@@ -206,6 +206,8 @@ export interface CompiledWorkflowSchema {
   totalExposedParams: number;
 }
 
+export type SeedPolicy = 'randomize' | 'fixed' | 'increment';
+
 export interface WorkflowRecord {
   id: string;
   name: string;
@@ -215,6 +217,7 @@ export interface WorkflowRecord {
   updatedAt: number;
   prompt: ComfyApiPrompt;
   pinnedParamIds: string[]; // User-customized pins for Focus Mode
+  seedPolicy?: SeedPolicy;
   sourceFormat: 'api' | 'ui-converted';
 }
 

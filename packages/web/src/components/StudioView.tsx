@@ -25,18 +25,25 @@ import {
   ExternalLink,
   SlidersHorizontal,
   Columns2,
+  Undo2,
+  Redo2,
+  Copy,
+  List,
+  LayoutGrid,
 } from 'lucide-react';
 import {
   extractComfyMetadataFromPng,
   type CompiledWorkflowSchema,
   type ExecutionJob,
   type MissingNodeReport,
+  type SeedPolicy,
   type SemanticGroupId,
   type WorkflowRecord,
 } from '@langbai/core';
 import { ParamControl } from './ParamControl';
 import { SweepModal } from './SweepModal';
 import { CompareSlider } from './CompareSlider';
+import { SearchableSelect } from './SearchableSelect';
 
 interface StudioViewProps {
   workflows: WorkflowRecord[];
@@ -45,6 +52,12 @@ interface StudioViewProps {
   missingNodes: MissingNodeReport[];
   jobs: ExecutionJob[];
   isRunning: boolean;
+  livePreviewUrl?: string | null;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+  onChangeSeedPolicy: (policy: SeedPolicy) => Promise<void>;
   onSelectWorkflow: (id: string) => void;
   onImportWorkflow: (name: string, json: unknown) => Promise<void>;
   onUpdateParam: (paramId: string, value: unknown) => void;
@@ -84,6 +97,12 @@ export const StudioView: React.FC<StudioViewProps> = ({
   missingNodes,
   jobs,
   isRunning,
+  livePreviewUrl,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+  onChangeSeedPolicy,
   onSelectWorkflow,
   onImportWorkflow,
   onUpdateParam,
@@ -104,10 +123,47 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [sweepOpen, setSweepOpen] = useState(false);
   const [showGallery, setShowGallery] = useState(true);
   const [galleryFilter, setGalleryFilter] = useState<'all' | 'fav'>('all');
+  const [galleryLayout, setGalleryLayout] = useState<'list' | 'grid'>('list');
   const [showMetadata, setShowMetadata] = useState(false);
   const [compareMode, setCompareMode] = useState(false);
   const [compareBId, setCompareBId] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
+
+  // Resizable right gallery width (persisted!)
+  const [galleryWidth, setGalleryWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('langbai-gallery-w'));
+    return Number.isFinite(saved) && saved >= 240 && saved <= 420 ? saved : 288;
+  });
+
+  const startGalleryResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = galleryWidth;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(240, Math.min(420, startW - (ev.clientX - startX)));
+      setGalleryWidth(next);
+      localStorage.setItem('langbai-gallery-w', String(next));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const copyActiveImage = async () => {
+    const url = activeJob?.outputs?.[0]?.url;
+    if (!url) return;
+    try {
+      const resp = await fetch(url);
+      const blob = await resp.blob();
+      await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+      onToast('已复制成品图像到剪贴板');
+    } catch {
+      onToast('当前浏览器环境不支持直接复制图片，请点击「保存」下载');
+    }
+  };
 
   // Global Ctrl+Enter shortcut to run the active workflow immediately
   useEffect(() => {
@@ -230,25 +286,20 @@ export const StudioView: React.FC<StudioViewProps> = ({
 
       {/* LEFT PARAMETER INSPECTOR (Resizable!) */}
       <aside
-        style={{ width: undefined }}
+        style={{ ['--sb-w' as string]: `${sidebarWidth}px` }}
         className="w-full lg:w-[var(--sb-w)] border-r bg-white dark:bg-obsidian-900 flex flex-col shrink-0 min-h-0"
       >
-        <style>{`@media (min-width: 1024px) { :root { --sb-w: ${sidebarWidth}px; } }`}</style>
-
-        {/* Workflow Selector + Import */}
+        {/* Workflow Selector + Import + Undo/Redo */}
         <div className="p-3 border-b space-y-2.5">
-          <div className="flex items-center gap-2">
-            <select
+          <div className="flex items-center gap-1.5">
+            <SearchableSelect
               value={activeWorkflow.id}
-              onChange={(e) => onSelectWorkflow(e.target.value)}
-              className="flex-1 min-w-0 rounded-md border border-zinc-300 dark:border-obsidian-700 bg-zinc-50 dark:bg-obsidian-850 px-2.5 py-1.5 text-xs font-medium text-zinc-900 dark:text-[#F3F4F6] focus:border-blue-500 focus:outline-none cursor-pointer"
-            >
-              {workflows.map((wf) => (
-                <option key={wf.id} value={wf.id}>
-                  {wf.name}
-                </option>
-              ))}
-            </select>
+              options={workflows.map((wf) => ({ value: wf.id, label: wf.name }))}
+              onChange={onSelectWorkflow}
+              mono={false}
+              allowCustom={false}
+              className="flex-1 min-w-0"
+            />
 
             <input
               ref={fileInputRef}
@@ -260,12 +311,61 @@ export const StudioView: React.FC<StudioViewProps> = ({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="btn-secondary rounded-md px-2.5 py-1.5 text-xs font-medium inline-flex items-center gap-1.5 shrink-0"
+              className="btn-secondary rounded-md px-2.5 py-1.5 text-xs font-medium inline-flex items-center gap-1 shrink-0"
               title="导入 ComfyUI 工作流 (.json 或带元数据的 .png)"
             >
               <Upload className="w-3.5 h-3.5" />
               导入
             </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                disabled={!canUndo}
+                onClick={onUndo}
+                className="btn-secondary rounded px-2 py-0.5 inline-flex items-center gap-1 disabled:opacity-40"
+                title="撤销上一次参数修改"
+              >
+                <Undo2 className="w-3 h-3" /> 撤销
+              </button>
+              <button
+                type="button"
+                disabled={!canRedo}
+                onClick={onRedo}
+                className="btn-secondary rounded px-2 py-0.5 inline-flex items-center gap-1 disabled:opacity-40"
+                title="重做参数修改"
+              >
+                <Redo2 className="w-3 h-3" /> 重做
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <span className="text-zinc-500 dark:text-[#9AA1B2]">种子:</span>
+              {(['randomize', 'fixed', 'increment'] as SeedPolicy[]).map((pol) => {
+                const cur = activeWorkflow.seedPolicy || 'randomize';
+                const labels: Record<SeedPolicy, string> = {
+                  randomize: '随机',
+                  fixed: '固定',
+                  increment: '递增',
+                };
+                return (
+                  <button
+                    key={pol}
+                    type="button"
+                    onClick={() => void onChangeSeedPolicy(pol)}
+                    className={`rounded px-1.5 py-0.5 border transition-colors ${
+                      cur === pol
+                        ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-300 font-medium'
+                        : 'border-zinc-300 dark:border-obsidian-700 text-zinc-600 dark:text-[#B4B8C4]'
+                    }`}
+                  >
+                    {labels[pol]}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Missing Custom Nodes Pre-flight Banner */}
@@ -632,14 +732,25 @@ export const StudioView: React.FC<StudioViewProps> = ({
             )}
 
             {activeJob?.outputs?.[0] && (
-              <a
-                href={activeJob.outputs[0].url}
-                download={activeJob.outputs[0].filename}
-                className="btn-secondary rounded px-2.5 py-1 text-xs inline-flex items-center gap-1.5"
-              >
-                <Download className="w-3.5 h-3.5" />
-                保存
-              </a>
+              <>
+                <button
+                  type="button"
+                  onClick={() => void copyActiveImage()}
+                  className="btn-secondary rounded px-2 py-1 text-xs inline-flex items-center gap-1"
+                  title="复制成品图像到剪贴板"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  复制
+                </button>
+                <a
+                  href={activeJob.outputs[0].url}
+                  download={activeJob.outputs[0].filename}
+                  className="btn-secondary rounded px-2.5 py-1 text-xs inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  保存
+                </a>
+              </>
             )}
 
             <button
@@ -659,8 +770,28 @@ export const StudioView: React.FC<StudioViewProps> = ({
 
         {/* Viewport Body */}
         <div className="flex-1 flex min-h-0">
-          <div className="flex-1 flex flex-col items-center justify-center p-6 overflow-auto relative">
-            {compareMode && activeJob?.outputs?.[0] ? (
+          <div
+            onWheel={(e) => {
+              if (e.ctrlKey) {
+                e.preventDefault();
+                setZoom((z) => Math.max(25, Math.min(200, z + (e.deltaY < 0 ? 15 : -15))));
+              }
+            }}
+            onDoubleClick={() => setZoom((z) => (z === 100 ? 150 : 100))}
+            className="flex-1 flex flex-col items-center justify-center p-6 overflow-auto relative"
+          >
+            {isRunning && livePreviewUrl ? (
+              <div className="flex flex-col items-center gap-2">
+                <img
+                  src={livePreviewUrl}
+                  alt="实时去噪预览"
+                  className="max-h-[calc(100vh-200px)] rounded border border-blue-500/40 shadow-2xl object-contain"
+                />
+                <div className="text-xs font-mono text-blue-500">
+                  实时采样预览 {activeJob?.maxSteps ? `· Step ${activeJob.currentStep}/${activeJob.maxSteps}` : ''}
+                </div>
+              </div>
+            ) : compareMode && activeJob?.outputs?.[0] ? (
               (() => {
                 const withImgs = jobs.filter((j) => j.outputs.length > 0);
                 const jobB =
@@ -752,40 +883,67 @@ export const StudioView: React.FC<StudioViewProps> = ({
             )}
           </div>
 
-          {/* RIGHT LIGHTROOM-STYLE GALLERY & QUEUE LIST */}
+          {/* RIGHT LIGHTROOM-STYLE GALLERY & QUEUE LIST (Resizable + Grid/List Toggle) */}
           {showGallery && (
-            <aside className="w-72 border-l bg-white dark:bg-obsidian-900 flex flex-col shrink-0">
-              <div className="px-3.5 py-2.5 border-b flex items-center justify-between">
-                <span className="text-xs font-semibold text-zinc-900 dark:text-[#F3F4F6]">
-                  图库与队列 ({filteredJobs.length})
-                </span>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setGalleryFilter('all')}
-                    className={`rounded px-2 py-0.5 text-[11px] ${
-                      galleryFilter === 'all'
-                        ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300 font-medium'
-                        : 'text-zinc-500 dark:text-[#9AA1B2]'
-                    }`}
-                  >
-                    全部
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setGalleryFilter('fav')}
-                    className={`rounded px-2 py-0.5 text-[11px] ${
-                      galleryFilter === 'fav'
-                        ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300 font-medium'
-                        : 'text-zinc-500 dark:text-[#9AA1B2]'
-                    }`}
-                  >
-                    收藏
-                  </button>
+            <>
+              <div
+                onMouseDown={startGalleryResize}
+                title="左右拖拽调整图库面板宽度"
+                className="hidden lg:block w-1 cursor-col-resize bg-transparent hover:bg-blue-500/60 transition-colors shrink-0"
+              />
+              <aside
+                style={{ width: galleryWidth }}
+                className="border-l bg-white dark:bg-obsidian-900 flex flex-col shrink-0"
+              >
+                <div className="px-3.5 py-2.5 border-b flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-zinc-900 dark:text-[#F3F4F6] truncate">
+                    图库与队列 ({filteredJobs.length})
+                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setGalleryFilter('all')}
+                      className={`rounded px-1.5 py-0.5 text-[11px] ${
+                        galleryFilter === 'all'
+                          ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300 font-medium'
+                          : 'text-zinc-500 dark:text-[#9AA1B2]'
+                      }`}
+                    >
+                      全部
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGalleryFilter('fav')}
+                      className={`rounded px-1.5 py-0.5 text-[11px] ${
+                        galleryFilter === 'fav'
+                          ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300 font-medium'
+                          : 'text-zinc-500 dark:text-[#9AA1B2]'
+                      }`}
+                    >
+                      收藏
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGalleryLayout((l) => (l === 'list' ? 'grid' : 'list'))}
+                      className="p-1 rounded text-zinc-500 dark:text-[#9AA1B2] hover:bg-zinc-100 dark:hover:bg-obsidian-800"
+                      title={galleryLayout === 'list' ? '切换双列网格视图' : '切换详情列表视图'}
+                    >
+                      {galleryLayout === 'list' ? (
+                        <LayoutGrid className="w-3.5 h-3.5" />
+                      ) : (
+                        <List className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
                 </div>
-              </div>
 
-              <div className="flex-1 overflow-y-auto divide-y divide-zinc-200 dark:divide-obsidian-700/70">
+                <div
+                  className={
+                    galleryLayout === 'grid' && filteredJobs.length > 0
+                      ? 'flex-1 overflow-y-auto p-2.5 grid grid-cols-2 gap-2 content-start'
+                      : 'flex-1 overflow-y-auto divide-y divide-zinc-200 dark:divide-obsidian-700/70'
+                  }
+                >
                 {filteredJobs.length === 0 ? (
                   <div className="p-6 text-center text-xs text-zinc-500 dark:text-[#9AA1B2] space-y-1.5">
                     <Clock className="w-5 h-5 mx-auto opacity-60" />
@@ -890,8 +1048,9 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     </div>
                   ))
                 )}
-              </div>
-            </aside>
+                </div>
+              </aside>
+            </>
           )}
         </div>
       </section>

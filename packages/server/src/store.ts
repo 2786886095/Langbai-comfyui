@@ -118,7 +118,9 @@ class WorkbenchStore {
   save(): void {
     try {
       fs.mkdirSync(DATA_DIR, { recursive: true });
-      fs.writeFileSync(STATE_FILE, JSON.stringify(this.state, null, 2), 'utf-8');
+      const tmpFile = `${STATE_FILE}.tmp`;
+      fs.writeFileSync(tmpFile, JSON.stringify(this.state, null, 2), 'utf-8');
+      fs.renameSync(tmpFile, STATE_FILE);
     } catch (err) {
       console.error('[store] Failed to persist state:', err);
     }

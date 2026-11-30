@@ -335,6 +335,80 @@ server.tool(
     })
 );
 
+// 13. Download a model directly to local ComfyUI models/ folder (with CN mirror support)
+server.tool(
+  'download_local_model',
+  'Download a model file (Checkpoint, UNET, LoRA, VAE, ControlNet, Upscaler) directly into the local managed ComfyUI models directory, automatically respecting CN mirror settings.',
+  {
+    url: z.string().describe('Direct download URL (HuggingFace / Civitai / etc.)'),
+    targetDir: z.string().default('checkpoints').describe('Models subfolder: checkpoints, diffusion_models, loras, vae, text_encoders, controlnet, upscale_models'),
+    filename: z.string().optional().describe('Optional target filename'),
+  },
+  async ({ url, targetDir, filename }) =>
+    trackedTool('download_local_model', { targetDir, filename }, async () => {
+      return await apiRequest('/api/models/download', {
+        method: 'POST',
+        body: JSON.stringify({ url, targetDir, filename }),
+      });
+    })
+);
+
+// 14. Run an X-Axis parameter comparison sweep on the active workflow
+server.tool(
+  'run_parameter_sweep',
+  'Execute a multi-value X-axis parameter comparison sweep on the active workflow (e.g. comparing steps [15, 22, 30] or cfg [3.5, 5.5, 7.5]). All other parameters inherit the current workflow.',
+  {
+    paramId: z.string().describe('Exact nodeId.inputKey parameter ID (from get_workbench_state compiledSchema)'),
+    values: z.array(z.union([z.string(), z.number(), z.boolean()])).describe('Array of candidate values to sweep (max 12)'),
+  },
+  async ({ paramId, values }) =>
+    trackedTool('run_parameter_sweep', { paramId, count: values.length }, async () => {
+      return await apiRequest('/api/execute', {
+        method: 'POST',
+        body: JSON.stringify({ sweep: { paramId, values }, triggeredBy: 'mcp-agent' }),
+      });
+    })
+);
+
+// 15. Configure local ComfyUI VRAM flags, CN mirror, and extra_model_paths.yaml
+server.tool(
+  'manage_kernel_settings',
+  'Inspect or update local ComfyUI startup VRAM optimization flags (--lowvram/--medvram/--fp16-vae/--cpu-vae), CN mirror acceleration, and extra_model_paths.yaml shared directories.',
+  {
+    patch: z
+      .object({
+        useCnMirror: z.boolean().optional(),
+        vramMode: z.enum(['auto', 'highvram', 'normalvram', 'medvram', 'lowvram']).optional(),
+        fp16Vae: z.boolean().optional(),
+        cpuVae: z.boolean().optional(),
+        previewMethod: z.enum(['auto', 'latent2rgb', 'taesd', 'none']).optional(),
+      })
+      .optional()
+      .describe('Optional partial settings update; omit to read current settings'),
+  },
+  async ({ patch }) =>
+    trackedTool('manage_kernel_settings', { patch }, async () => {
+      if (!patch) return await apiRequest('/api/kernel/settings');
+      return await apiRequest('/api/kernel/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+    })
+);
+
+// 16. Reuse exact parameters from any historical execution job
+server.tool(
+  'reuse_job_params',
+  'Restore the exact workflow and parameters snapshot from a previous execution job back into the active Studio workflow.',
+  {
+    jobId: z.string().describe('Historical job ID from get_workbench_state'),
+  },
+  async ({ jobId }) =>
+    trackedTool('reuse_job_params', { jobId }, async () => {
+      return await apiRequest(`/api/jobs/${encodeURIComponent(jobId)}/reuse`, { method: 'POST' });
+    })
+);
+
 async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);

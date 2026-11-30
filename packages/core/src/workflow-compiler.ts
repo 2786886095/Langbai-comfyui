@@ -545,6 +545,7 @@ export function normalizeWorkflowJson(
 
   // ComfyUI UI Graph format (`{ nodes: [...], links: [...] }`)
   if (Array.isArray(obj.nodes)) {
+    const rawNodes = obj.nodes as Array<Record<string, unknown>>;
     const linksMap = new Map<number, [string, number]>();
     if (Array.isArray(obj.links)) {
       for (const link of obj.links) {
@@ -557,8 +558,29 @@ export function normalizeWorkflowJson(
       }
     }
 
+    // Build Reroute pass-through map so wires passing through Reroute nodes stay intact!
+    const rerouteUpstream = new Map<string, [string, number]>();
+    for (const rn of rawNodes) {
+      if (String(rn.type) === 'Reroute' && Array.isArray(rn.inputs)) {
+        const firstInput = rn.inputs[0] as Record<string, unknown> | undefined;
+        if (firstInput && typeof firstInput.link === 'number' && linksMap.has(firstInput.link)) {
+          rerouteUpstream.set(String(rn.id), linksMap.get(firstInput.link)!);
+        }
+      }
+    }
+
+    const resolveLink = (linkId: number): [string, number] | undefined => {
+      let cur = linksMap.get(linkId);
+      const visited = new Set<string>();
+      while (cur && rerouteUpstream.has(cur[0]) && !visited.has(cur[0])) {
+        visited.add(cur[0]);
+        cur = rerouteUpstream.get(cur[0]);
+      }
+      return cur;
+    };
+
     const prompt: ComfyApiPrompt = {};
-    for (const rawNode of obj.nodes as Array<Record<string, unknown>>) {
+    for (const rawNode of rawNodes) {
       const nodeId = String(rawNode.id);
       const classType = String(rawNode.type || 'UnknownNode');
       // Skip non-executable visual-only nodes
@@ -573,9 +595,12 @@ export function normalizeWorkflowJson(
         for (const inp of rawNode.inputs as Array<Record<string, unknown>>) {
           const name = String(inp.name);
           const linkId = inp.link;
-          if (typeof linkId === 'number' && linksMap.has(linkId)) {
-            inputs[name] = linksMap.get(linkId);
-            connectedNames.add(name);
+          if (typeof linkId === 'number') {
+            const resolved = resolveLink(linkId);
+            if (resolved) {
+              inputs[name] = resolved;
+              connectedNames.add(name);
+            }
           }
         }
       }

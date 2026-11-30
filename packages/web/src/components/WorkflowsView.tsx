@@ -8,8 +8,10 @@ import {
   Trash2,
   CheckCircle2,
   FileJson,
+  Pencil,
+  Check,
 } from 'lucide-react';
-import type { WorkflowRecord } from '@langbai/core';
+import { extractComfyMetadataFromPng, type WorkflowRecord } from '@langbai/core';
 import { api } from '../lib/api';
 
 interface WorkflowsViewProps {
@@ -30,6 +32,8 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({
   onToast,
 }) => {
   const [search, setSearch] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
 
   const filtered = workflows.filter((w) => {
@@ -46,13 +50,29 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const parsed = JSON.parse(await file.text());
-      await onImportWorkflow(file.name.replace(/\.json$/i, ''), parsed);
+      if (file.name.toLowerCase().endsWith('.png')) {
+        const meta = extractComfyMetadataFromPng(new Uint8Array(await file.arrayBuffer()));
+        const raw = meta.prompt || meta.workflow;
+        if (!raw) throw new Error('PNG 中未发现 ComfyUI 工作流元数据');
+        await onImportWorkflow(file.name.replace(/\.png$/i, ''), raw);
+      } else {
+        const parsed = JSON.parse(await file.text());
+        await onImportWorkflow(file.name.replace(/\.json$/i, ''), parsed);
+      }
     } catch (err) {
       onToast(`导入失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       e.target.value = '';
     }
+  };
+
+  const commitRename = async (id: string) => {
+    if (editingName.trim()) {
+      await api.updateWorkflowMeta(id, { name: editingName.trim() });
+      await onRefreshState();
+      onToast('已重命名工作流');
+    }
+    setEditingId(null);
   };
 
   const handleExport = (wf: WorkflowRecord) => {
@@ -135,7 +155,43 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({
                       <FileJson className="w-4 h-4 text-blue-500 shrink-0" />
                       <div className="min-w-0">
                         <div className="font-semibold text-zinc-900 dark:text-[#F3F4F6] flex items-center gap-2">
-                          {wf.name}
+                          {editingId === wf.id ? (
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                autoFocus
+                                value={editingName}
+                                onChange={(e) => setEditingName(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') void commitRename(wf.id);
+                                  if (e.key === 'Escape') setEditingId(null);
+                                }}
+                                className="rounded border border-blue-500 bg-white dark:bg-obsidian-950 px-2 py-0.5 text-xs font-medium"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => void commitRename(wf.id)}
+                                className="btn-primary rounded p-1"
+                                title="保存名称"
+                              >
+                                <Check className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <span>{wf.name}</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingId(wf.id);
+                                  setEditingName(wf.name);
+                                }}
+                                className="text-zinc-400 hover:text-blue-500 p-0.5"
+                                title="重命名工作流"
+                              >
+                                <Pencil className="w-3 h-3" />
+                              </button>
+                            </>
+                          )}
                           {isActive && (
                             <span className="inline-flex items-center gap-1 rounded bg-blue-500/15 text-blue-600 dark:text-blue-400 px-1.5 py-0.5 text-[10px]">
                               <CheckCircle2 className="w-3 h-3" /> 当前使用

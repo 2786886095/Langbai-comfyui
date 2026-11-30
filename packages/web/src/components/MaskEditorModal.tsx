@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Brush, Eraser, Trash2, Check, X, Upload } from 'lucide-react';
+import { Brush, Eraser, Trash2, Check, X, Upload, Undo2, Contrast } from 'lucide-react';
 import { api } from '../lib/api';
 
 interface MaskEditorModalProps {
@@ -16,16 +16,63 @@ export const MaskEditorModal: React.FC<MaskEditorModalProps> = ({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const historyRef = useRef<ImageData[]>([]);
   const [brushSize, setBrushSize] = useState(32);
   const [tool, setTool] = useState<'brush' | 'eraser'>('brush');
   const [drawing, setDrawing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [hasImage, setHasImage] = useState(false);
 
+  const pushSnapshot = () => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+    historyRef.current.push(ctx.getImageData(0, 0, canvas.width, canvas.height));
+    if (historyRef.current.length > 20) historyRef.current.shift();
+  };
+
+  const undoStroke = () => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    const prev = historyRef.current.pop();
+    if (canvas && ctx && prev) {
+      ctx.putImageData(prev, 0, 0);
+    }
+  };
+
+  const invertMask = () => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+    pushSnapshot();
+    const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const painted = d[i + 3] > 20;
+      if (painted) {
+        d[i] = 0;
+        d[i + 1] = 0;
+        d[i + 2] = 0;
+        d[i + 3] = 0;
+      } else {
+        d[i] = 239;
+        d[i + 1] = 68;
+        d[i + 2] = 68;
+        d[i + 3] = 140;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  };
+
   useEffect(() => {
     if (!open) return;
+    historyRef.current = [];
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        undoStroke();
+      }
     };
     window.addEventListener('keydown', onKey);
 
@@ -164,8 +211,14 @@ export const MaskEditorModal: React.FC<MaskEditorModalProps> = ({
             >
               <Eraser className="w-3.5 h-3.5" /> 橡皮擦
             </button>
-            <button onClick={clearMask} className="btn-secondary rounded px-2.5 py-1 inline-flex items-center gap-1.5">
-              <Trash2 className="w-3.5 h-3.5" /> 清空遮罩
+            <button onClick={undoStroke} className="btn-secondary rounded px-2.5 py-1 inline-flex items-center gap-1.5" title="撤销上一笔 (Ctrl+Z)">
+              <Undo2 className="w-3.5 h-3.5" /> 撤销
+            </button>
+            <button onClick={invertMask} className="btn-secondary rounded px-2.5 py-1 inline-flex items-center gap-1.5" title="反转遮罩区域">
+              <Contrast className="w-3.5 h-3.5" /> 反选
+            </button>
+            <button onClick={() => { pushSnapshot(); clearMask(); }} className="btn-secondary rounded px-2.5 py-1 inline-flex items-center gap-1.5">
+              <Trash2 className="w-3.5 h-3.5" /> 清空
             </button>
           </div>
 
@@ -190,6 +243,7 @@ export const MaskEditorModal: React.FC<MaskEditorModalProps> = ({
             <canvas
               ref={canvasRef}
               onMouseDown={(e) => {
+                pushSnapshot();
                 setDrawing(true);
                 paintAt(e);
               }}

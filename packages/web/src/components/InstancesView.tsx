@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import type { ColabTelemetry, ComfyInstance, KernelSettings, KernelTaskProgress } from '@langbai/core';
 import { api } from '../lib/api';
+import { SearchableSelect } from './SearchableSelect';
 
 interface InstancesViewProps {
   instances: ComfyInstance[];
@@ -415,17 +416,14 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
                 Colab 远程模型下载队列
               </span>
               <form onSubmit={handleColabDownload} className="flex flex-wrap items-center gap-2">
-                <select
+                <SearchableSelect
                   value={dlDir}
-                  onChange={(e) => setDlDir(e.target.value)}
-                  className="rounded-md border bg-zinc-50 dark:bg-obsidian-950 px-2 py-1 text-xs font-mono"
-                >
-                  <option value="checkpoints">checkpoints</option>
-                  <option value="diffusion_models">diffusion_models</option>
-                  <option value="loras">loras</option>
-                  <option value="vae">vae</option>
-                  <option value="controlnet">controlnet</option>
-                </select>
+                  options={['checkpoints', 'diffusion_models', 'loras', 'vae', 'controlnet']}
+                  onChange={setDlDir}
+                  allowCustom={false}
+                  searchable={false}
+                  className="w-40"
+                />
                 <input
                   type="url"
                   value={dlUrl}
@@ -602,45 +600,49 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
               启动显存优化与国内镜像加速
             </div>
             <div className="grid grid-cols-2 gap-2.5">
-              <label className="space-y-1">
+              <div className="space-y-1">
                 <span className="text-zinc-600 dark:text-[#B4B8C4]">显存策略</span>
-                <select
+                <SearchableSelect
                   value={kernelSettings.vramMode}
-                  onChange={async (e) => {
+                  options={[
+                    { value: 'auto', label: '自动 (Default)' },
+                    { value: 'highvram', label: '--highvram (24G+)' },
+                    { value: 'normalvram', label: '--normalvram (12-16G)' },
+                    { value: 'medvram', label: '--medvram (8-12G)' },
+                    { value: 'lowvram', label: '--lowvram (6-8G 省显存)' },
+                  ]}
+                  onChange={async (val) => {
                     await api.updateKernelSettings({
-                      vramMode: e.target.value as KernelSettings['vramMode'],
+                      vramMode: val as KernelSettings['vramMode'],
                     });
                     await onRefreshState();
                     onToast('已更新显存启动策略');
                   }}
-                  className="w-full rounded-md border bg-zinc-50 dark:bg-obsidian-850 px-2.5 py-1.5 text-xs font-mono"
-                >
-                  <option value="auto">自动 (Default)</option>
-                  <option value="highvram">--highvram (24G+)</option>
-                  <option value="normalvram">--normalvram (12-16G)</option>
-                  <option value="medvram">--medvram (8-12G)</option>
-                  <option value="lowvram">--lowvram (6-8G 省显存)</option>
-                </select>
-              </label>
+                  allowCustom={false}
+                  searchable={false}
+                />
+              </div>
 
-              <label className="space-y-1">
+              <div className="space-y-1">
                 <span className="text-zinc-600 dark:text-[#B4B8C4]">实时预览方式</span>
-                <select
+                <SearchableSelect
                   value={kernelSettings.previewMethod}
-                  onChange={async (e) => {
+                  options={[
+                    { value: 'auto', label: 'auto (推荐)' },
+                    { value: 'latent2rgb', label: 'latent2rgb (极速)' },
+                    { value: 'taesd', label: 'taesd (高清)' },
+                    { value: 'none', label: '关闭预览' },
+                  ]}
+                  onChange={async (val) => {
                     await api.updateKernelSettings({
-                      previewMethod: e.target.value as KernelSettings['previewMethod'],
+                      previewMethod: val as KernelSettings['previewMethod'],
                     });
                     await onRefreshState();
                   }}
-                  className="w-full rounded-md border bg-zinc-50 dark:bg-obsidian-850 px-2.5 py-1.5 text-xs font-mono"
-                >
-                  <option value="auto">auto (推荐)</option>
-                  <option value="latent2rgb">latent2rgb (极速)</option>
-                  <option value="taesd">taesd (高清)</option>
-                  <option value="none">关闭预览</option>
-                </select>
-              </label>
+                  allowCustom={false}
+                  searchable={false}
+                />
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-4 pt-1">

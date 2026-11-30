@@ -11,6 +11,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { SearchableSelect } from './SearchableSelect';
 
 interface ModelsViewProps {
   onToast: (msg: string) => void;
@@ -137,19 +138,22 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ onToast }) => {
             }}
             className="flex flex-wrap items-center gap-2"
           >
-            <select
+            <SearchableSelect
               value={dlDir}
-              onChange={(e) => setDlDir(e.target.value)}
-              className="rounded-md border border-zinc-300 dark:border-obsidian-700 bg-zinc-50 dark:bg-obsidian-850 px-2.5 py-1.5 text-xs font-mono"
-            >
-              <option value="checkpoints">checkpoints</option>
-              <option value="diffusion_models">diffusion_models</option>
-              <option value="loras">loras</option>
-              <option value="vae">vae</option>
-              <option value="text_encoders">text_encoders</option>
-              <option value="controlnet">controlnet</option>
-              <option value="upscale_models">upscale_models</option>
-            </select>
+              options={[
+                'checkpoints',
+                'diffusion_models',
+                'loras',
+                'vae',
+                'text_encoders',
+                'controlnet',
+                'upscale_models',
+              ]}
+              onChange={setDlDir}
+              allowCustom={false}
+              searchable={false}
+              className="w-40"
+            />
             <input
               type="url"
               value={dlUrl}
