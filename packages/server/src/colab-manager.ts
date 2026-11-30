@@ -2,6 +2,8 @@ import { ColabDownloadTask, ColabTelemetry, ComfyInstance } from '@langbai/core'
 import { fetchWithTimeout } from './comfy-client.js';
 
 class ColabManager {
+  private autoShutdownLastAt = new Map<string, number>();
+
   async getTelemetry(instance: ComfyInstance): Promise<ColabTelemetry | null> {
     const cfg = instance.colab;
     if (!cfg) return null;
@@ -28,19 +30,23 @@ class ColabManager {
         if (res.ok) {
           const data = (await res.json()) as Partial<ColabTelemetry>;
           const uptimeSeconds = data.uptimeSeconds ?? 0;
-          const rate = cfg.hourlyCreditRate || 13.08;
+          const rate = cfg.hourlyCreditRate ?? 13.08;
           const sessionCost = (uptimeSeconds / 3600) * rate;
           const consumedCredits = Number((cfg.initialUsedCredits + sessionCost).toFixed(2));
           const remainingCredits = Math.max(0, Number((cfg.totalCredits - consumedCredits).toFixed(2)));
 
-          // Auto-shutdown credit guard
+          // Auto-shutdown credit guard (deduplicated with 60s cooldown)
           if (
             data.runtimeActive !== false &&
             cfg.autoShutdownThresholdCredits !== undefined &&
             cfg.autoShutdownThresholdCredits > 0 &&
             remainingCredits <= cfg.autoShutdownThresholdCredits
           ) {
-            void this.shutdownRuntime(instance);
+            const last = this.autoShutdownLastAt.get(instance.id) ?? 0;
+            if (Date.now() - last > 60_000) {
+              this.autoShutdownLastAt.set(instance.id, Date.now());
+              void this.shutdownRuntime(instance);
+            }
           }
 
           return {
@@ -152,7 +158,7 @@ class ColabManager {
       if (res.ok) {
         return {
           success: true,
-          message: '已向 Colab Runtime 发送释放指令 (google.colab.runtime.unassign)，停止计费。',
+          message: '已向 Colab Bridge 提交关机请求，请在 Colab 页面确认运行时已断开。',
         };
       }
       return {

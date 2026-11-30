@@ -73,21 +73,21 @@ export const api = {
     req<{ ok: boolean }>(`/api/instances/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   activateWorkflow: (id: string) =>
-    req<{ workflow: WorkflowRecord; compiled: CompiledWorkflowSchema }>(
+    req<{ workflow: WorkflowRecord; compiled: CompiledWorkflowSchema; missingNodes?: WorkbenchSnapshot['missingNodes'] }>(
       `/api/workflows/${encodeURIComponent(id)}/activate`,
       { method: 'POST' }
     ),
 
   importWorkflow: (payload: { name?: string; description?: string; json: unknown }) =>
-    req<{ workflow: WorkflowRecord; compiled: CompiledWorkflowSchema }>('/api/workflows/import', {
+    req<{ workflow: WorkflowRecord; compiled: CompiledWorkflowSchema; missingNodes?: WorkbenchSnapshot['missingNodes'] }>('/api/workflows/import', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
-  updateParams: (overrides: Record<string, unknown>) =>
+  updateParams: (overrides: Record<string, unknown>, workflowId?: string) =>
     req<{ workflow: WorkflowRecord; compiled: CompiledWorkflowSchema }>('/api/workflows/active/params', {
       method: 'PATCH',
-      body: JSON.stringify({ overrides }),
+      body: JSON.stringify({ overrides, workflowId }),
     }),
 
   togglePin: (paramId: string, pinned: boolean) =>

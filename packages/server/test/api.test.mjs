@@ -162,3 +162,26 @@ test('PATCH /api/workflows/:id persists rename and seedPolicy cleanly', async ()
   const models = await (await fetch(`${BASE_URL}/api/models`)).json();
   assert.ok(Array.isArray(models.downloads));
 });
+
+test('Security & validation guards reject shell injection, path traversal, and empty sweep', async () => {
+  const badNode = await fetch(`${BASE_URL}/api/kernel/task`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'install-node', repoUrl: 'https://github.com/a/b & calc.exe' }),
+  });
+  assert.equal(badNode.status, 409);
+
+  const badDl = await fetch(`${BASE_URL}/api/models/download`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: 'https://example.com/a.safetensors', targetDir: '../../evil', filename: 'a.safetensors' }),
+  });
+  assert.equal(badDl.status, 400);
+
+  const badSweep = await fetch(`${BASE_URL}/api/execute`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sweep: { paramId: '31.steps', values: [] } }),
+  });
+  assert.equal(badSweep.status, 400);
+});

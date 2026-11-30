@@ -296,13 +296,23 @@ export class TagPackManager {
       this.downloadState.progress = Math.round((offset / meta.size) * 85);
 
       if (offset < meta.size) {
-        const headers: Record<string, string> = {
-          Accept: 'application/octet-stream',
-          'User-Agent': 'Langbai-ComfyUI-Workbench/1.0',
+        const makeRequest = async (rangeOffset: number) => {
+          const headers: Record<string, string> = {
+            Accept: 'application/octet-stream',
+            'User-Agent': 'Langbai-ComfyUI-Workbench/1.0',
+          };
+          if (rangeOffset > 0) headers.Range = `bytes=${rangeOffset}-`;
+          return fetch(url, { headers, redirect: 'follow', signal: AbortSignal.timeout(600_000) });
         };
-        if (offset > 0) headers.Range = `bytes=${offset}-`;
 
-        const res = await fetch(url, { headers, redirect: 'follow', signal: AbortSignal.timeout(180_000) });
+        let res = await makeRequest(offset);
+        if (res.status === 416 && offset > 0) {
+          await fsp.unlink(partPath).catch(() => {});
+          offset = 0;
+          this.downloadState.receivedBytes = 0;
+          this.downloadState.progress = 0;
+          res = await makeRequest(0);
+        }
         if (!res.ok && res.status !== 206) {
           throw new Error(`下载失败: HTTP ${res.status}`);
         }
@@ -314,25 +324,20 @@ export class TagPackManager {
 
         const writeStream = fs.createWriteStream(partPath, { flags: isPartial && offset > 0 ? 'a' : 'w' });
         let received = offset;
-        const reader = res.body.getReader();
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value) {
-              received += value.byteLength;
-              writeStream.write(value);
-              this.downloadState.receivedBytes = received;
-              this.downloadState.progress = Math.min(85, Math.round((received / meta.size) * 85));
-            }
-          }
-        } finally {
-          writeStream.end();
-          await new Promise<void>((resolve, reject) => {
-            writeStream.on('finish', resolve);
-            writeStream.on('error', reject);
-          });
-        }
+        const { Readable, Transform } = await import('node:stream');
+        const progressTransform = new Transform({
+          transform: (chunk: Buffer, _enc, cb) => {
+            received += chunk.byteLength;
+            this.downloadState.receivedBytes = received;
+            this.downloadState.progress = Math.min(85, Math.round((received / meta.size) * 85));
+            cb(null, chunk);
+          },
+        });
+        await pipeline(
+          Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream),
+          progressTransform,
+          writeStream,
+        );
       }
 
       // Verify SHA-256

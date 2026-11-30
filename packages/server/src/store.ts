@@ -94,7 +94,7 @@ class WorkbenchStore {
       if (fs.existsSync(STATE_FILE)) {
         const raw = fs.readFileSync(STATE_FILE, 'utf-8');
         const parsed = JSON.parse(raw) as Partial<PersistedState>;
-        if (parsed.instances && parsed.workflows && parsed.workflows.length > 0) {
+        if (parsed.instances && parsed.instances.length > 0 && parsed.workflows && parsed.workflows.length > 0) {
           const instances = [...parsed.instances];
           if (!instances.some((i) => i.type === 'remote')) {
             const remoteDefault = DEFAULT_INSTANCES.find((i) => i.type === 'remote');
@@ -108,24 +108,42 @@ class WorkbenchStore {
           if (missingPrimary.length > 0) {
             workflows.unshift(...JSON.parse(JSON.stringify(missingPrimary)));
           }
+          // Reconcile stale running/queued jobs left over from an unexpected crash/restart
+          const jobs = (parsed.jobs ?? []).map((j) =>
+            j.status === 'running' || j.status === 'queued'
+              ? {
+                  ...j,
+                  status: 'failed' as const,
+                  finishedAt: j.finishedAt ?? Date.now(),
+                  error: j.error || '服务已重启，上次未完成的任务已自动结束',
+                }
+              : j,
+          );
           return {
             instances,
             activeInstanceId: parsed.activeInstanceId || instances[0].id,
             workflows,
             activeWorkflowId: parsed.activeWorkflowId || workflows[0].id,
-            jobs: parsed.jobs ?? [],
+            jobs,
             mcpEvents: parsed.mcpEvents ?? [],
             kernelSettings: { ...DEFAULT_KERNEL_SETTINGS, ...(parsed.kernelSettings ?? {}) },
           };
         }
       }
     } catch {
-      // Fall through to defaults
+      try {
+        if (fs.existsSync(STATE_FILE)) {
+          fs.copyFileSync(STATE_FILE, `${STATE_FILE}.corrupt.${Date.now()}`);
+        }
+      } catch {
+        // ignore backup error
+      }
     }
 
+    const clonedInstances: ComfyInstance[] = JSON.parse(JSON.stringify(DEFAULT_INSTANCES));
     return {
-      instances: DEFAULT_INSTANCES,
-      activeInstanceId: DEFAULT_INSTANCES[0].id,
+      instances: clonedInstances,
+      activeInstanceId: clonedInstances[0].id,
       workflows: JSON.parse(JSON.stringify(PRESET_WORKFLOWS)),
       activeWorkflowId: PRESET_WORKFLOWS[0].id,
       jobs: [],
@@ -137,7 +155,7 @@ class WorkbenchStore {
   save(): void {
     try {
       fs.mkdirSync(DATA_DIR, { recursive: true });
-      const tmpFile = `${STATE_FILE}.tmp`;
+      const tmpFile = `${STATE_FILE}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
       fs.writeFileSync(tmpFile, JSON.stringify(this.state, null, 2), 'utf-8');
       fs.renameSync(tmpFile, STATE_FILE);
     } catch (err) {

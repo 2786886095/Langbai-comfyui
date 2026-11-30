@@ -20,12 +20,21 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("LANGBAI_BRIDGE_PORT", "8199"))
-API_TOKEN = os.environ.get("LANGBAI_BRIDGE_TOKEN", "")
-COMFY_MODELS_DIR = os.environ.get("COMFY_MODELS_DIR", "/content/ComfyUI/models")
+API_TOKEN = os.environ.get("LANGBAI_BRIDGE_TOKEN", "").strip()
+ALLOW_NO_AUTH = os.environ.get("LANGBAI_ALLOW_NO_AUTH", "0") == "1"
+COMFY_MODELS_DIR = os.path.realpath(os.environ.get("COMFY_MODELS_DIR", "/content/ComfyUI/models"))
+SHUTDOWN_SENTINEL = os.environ.get("LANGBAI_SHUTDOWN_SENTINEL", "/tmp/langbai_shutdown_requested")
 STARTED_AT = int(time.time() * 1000)
+
+ALLOWED_MODEL_DIRS = {
+    "checkpoints", "diffusion_models", "unet", "loras", "vae", "clip",
+    "text_encoders", "controlnet", "upscale_models", "embeddings",
+    "clip_vision", "ipadapter", "style_models", "ultralytics",
+}
 
 downloads = []
 downloads_lock = threading.Lock()
+active_targets = set()
 
 
 def get_gpu_stats():
@@ -79,19 +88,19 @@ def get_disk_stats():
     }
 
 
-def download_worker(task):
-    target_folder = os.path.join(COMFY_MODELS_DIR, task["targetDir"])
+def download_worker(task, target_folder, dest_path):
     os.makedirs(target_folder, exist_ok=True)
-    dest_path = os.path.join(target_folder, task["filename"])
+    part_path = f"{dest_path}.{task['id']}.part"
     try:
         req = urllib.request.Request(task["url"], headers={"User-Agent": "Langbai-Colab-Bridge/1.0"})
         with urllib.request.urlopen(req, timeout=30) as resp:
             total = int(resp.headers.get("Content-Length", "0") or 0)
-            task["totalBytes"] = total
-            task["status"] = "downloading"
+            with downloads_lock:
+                task["totalBytes"] = total
+                task["status"] = "downloading"
             downloaded = 0
             t0 = time.time()
-            with open(dest_path, "wb") as out_f:
+            with open(part_path, "wb") as out_f:
                 while True:
                     chunk = resp.read(1024 * 1024)
                     if not chunk:
@@ -106,19 +115,33 @@ def download_worker(task):
                         if total > 0:
                             task["progress"] = round(min(100.0, (downloaded / total) * 100.0), 1)
                             task["etaSeconds"] = int(max(0, (total - downloaded) / max(1.0, speed_bps)))
+        os.replace(part_path, dest_path)
         with downloads_lock:
             task["progress"] = 100.0
             task["speedMbps"] = 0
             task["etaSeconds"] = 0
             task["status"] = "completed"
     except Exception as exc:
+        try:
+            if os.path.exists(part_path):
+                os.unlink(part_path)
+        except Exception:
+            pass
         with downloads_lock:
             task["status"] = "failed"
             task["error"] = str(exc)
+    finally:
+        with downloads_lock:
+            active_targets.discard(dest_path)
 
 
 def trigger_colab_shutdown():
-    time.sleep(1.0)
+    time.sleep(0.8)
+    try:
+        with open(SHUTDOWN_SENTINEL, "w", encoding="utf-8") as f:
+            f.write(str(int(time.time())))
+    except Exception:
+        pass
     try:
         subprocess.run(["pkill", "-f", "ComfyUI/main.py"], check=False)
     except Exception:
@@ -127,7 +150,8 @@ def trigger_colab_shutdown():
         from google.colab import runtime  # type: ignore
         runtime.unassign()
     except Exception:
-        os._exit(0)
+        # Leave sentinel for notebook IPython cell to invoke runtime.unassign()
+        pass
 
 
 class BridgeHandler(BaseHTTPRequestHandler):
@@ -143,7 +167,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def _authorized(self):
         if not API_TOKEN:
-            return True
+            return ALLOW_NO_AUTH
         return self.headers.get("Authorization") == f"Bearer {API_TOKEN}"
 
     def do_OPTIONS(self):
@@ -162,47 +186,70 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 **get_disk_stats(),
             }
             with downloads_lock:
-                payload["downloads"] = list(downloads)
+                payload["downloads"] = [dict(t) for t in downloads]
             return self._send_json(200, payload)
         return self._send_json(404, {"error": "Not found"})
 
     def do_POST(self):
         if not self._authorized():
             return self._send_json(401, {"error": "Unauthorized"})
-        length = int(self.headers.get("Content-Length", "0") or 0)
-        raw = self.rfile.read(length) if length > 0 else b"{}"
-        data = json.loads(raw.decode("utf-8") or "{}")
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length < 0 or length > 1024 * 1024:
+                return self._send_json(400, {"error": "Invalid Content-Length"})
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            data = json.loads(raw.decode("utf-8") or "{}")
+            if not isinstance(data, dict):
+                return self._send_json(400, {"error": "Expected JSON object"})
+        except Exception:
+            return self._send_json(400, {"error": "Malformed JSON payload"})
 
         if self.path == "/download":
-            url = data.get("url", "").strip()
-            if not url:
-                return self._send_json(400, {"error": "url is required"})
-            target_dir = data.get("targetDir", "checkpoints")
-            filename = data.get("filename") or url.split("/")[-1].split("?")[0] or f"model_{int(time.time())}.safetensors"
-            task = {
-                "id": f"dl-{uuid.uuid4().hex[:8]}",
-                "filename": filename,
-                "targetDir": target_dir,
-                "url": url,
-                "progress": 0.0,
-                "downloadedBytes": 0,
-                "totalBytes": 0,
-                "speedMbps": 0.0,
-                "etaSeconds": 0,
-                "status": "queued",
-            }
+            url = str(data.get("url", "")).strip()
+            if not url or not (url.startswith("http://") or url.startswith("https://")):
+                return self._send_json(400, {"error": "Valid http/https url is required"})
+            target_dir = str(data.get("targetDir", "checkpoints")).strip().strip("/\\")
+            if target_dir not in ALLOWED_MODEL_DIRS:
+                return self._send_json(400, {"error": f"Disallowed targetDir: {target_dir}"})
+            raw_name = str(data.get("filename") or url.split("/")[-1].split("?")[0] or f"model_{int(time.time())}.safetensors")
+            filename = os.path.basename(raw_name.replace("\\", "/"))
+            if not filename or filename in (".", "..") or ".." in filename:
+                return self._send_json(400, {"error": "Invalid filename"})
+
+            target_folder = os.path.realpath(os.path.join(COMFY_MODELS_DIR, target_dir))
+            dest_path = os.path.realpath(os.path.join(target_folder, filename))
+            if not (dest_path.startswith(COMFY_MODELS_DIR + os.sep)):
+                return self._send_json(400, {"error": "Target path escapes models directory"})
+
             with downloads_lock:
+                if dest_path in active_targets:
+                    return self._send_json(409, {"error": f"Already downloading {filename}"})
+                active_targets.add(dest_path)
+                task = {
+                    "id": f"dl-{uuid.uuid4().hex[:8]}",
+                    "filename": filename,
+                    "targetDir": target_dir,
+                    "url": url,
+                    "progress": 0.0,
+                    "downloadedBytes": 0,
+                    "totalBytes": 0,
+                    "speedMbps": 0.0,
+                    "etaSeconds": 0,
+                    "status": "queued",
+                }
                 downloads.insert(0, task)
-            threading.Thread(target=download_worker, args=(task,), daemon=True).start()
-            return self._send_json(200, task)
+            threading.Thread(target=download_worker, args=(task, target_folder, dest_path), daemon=True).start()
+            return self._send_json(200, dict(task))
 
         if self.path == "/shutdown":
             threading.Thread(target=trigger_colab_shutdown, daemon=True).start()
-            return self._send_json(200, {"ok": True, "message": "Colab runtime unassign scheduled."})
+            return self._send_json(202, {"ok": True, "message": "Colab shutdown requested; verify runtime disconnect in Colab tab."})
 
         return self._send_json(404, {"error": "Not found"})
 
 
 if __name__ == "__main__":
+    if not API_TOKEN and not ALLOW_NO_AUTH:
+        raise SystemExit("[Langbai Colab Bridge] Refusing to start without LANGBAI_BRIDGE_TOKEN.")
     print(f"[Langbai Colab Bridge] Listening on 0.0.0.0:{PORT}")
     ThreadingHTTPServer(("0.0.0.0", PORT), BridgeHandler).serve_forever()

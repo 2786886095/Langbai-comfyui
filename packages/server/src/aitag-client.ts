@@ -434,25 +434,48 @@ export class AitagClient {
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       throw new Error('无效图片 URL');
     }
+    const host = parsed.hostname.toLowerCase();
+    // Reject loopback / private network hosts (SSRF guard)
+    if (
+      host === 'localhost' ||
+      host === '::1' ||
+      host.startsWith('127.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      host.startsWith('169.254.')
+    ) {
+      throw new Error('禁止代理内网或回环地址');
+    }
     const hash = createHash('sha1').update(imageUrl).digest('hex');
-    const ext = path.extname(parsed.pathname).toLowerCase() || '.jpg';
+    const rawExt = path.extname(parsed.pathname).toLowerCase();
+    const ext = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif'].includes(rawExt) ? rawExt : '.jpg';
     const filePath = path.join(this.cacheDir, `${hash}${ext}`);
-    const contentType = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+    const contentType =
+      ext === '.png'
+        ? 'image/png'
+        : ext === '.webp'
+          ? 'image/webp'
+          : ext === '.gif'
+            ? 'image/gif'
+            : ext === '.avif'
+              ? 'image/avif'
+              : 'image/jpeg';
 
     if (fs.existsSync(filePath)) {
       return { buffer: await fsp.readFile(filePath), contentType };
     }
 
     const referer =
-      parsed.hostname.includes('donmai.us')
+      host.includes('donmai.us')
         ? 'https://danbooru.donmai.us/'
-        : parsed.hostname.includes('gelbooru.com')
+        : host.includes('gelbooru.com')
           ? 'https://gelbooru.com/'
-          : parsed.hostname.includes('zele.st')
+          : host.includes('zele.st')
             ? 'https://nax.moe/'
-            : parsed.hostname.includes('tags.gallery')
+            : host.includes('tags.gallery')
               ? 'https://tags.gallery/'
-              : parsed.hostname.includes('quicktagcloud.com')
+              : host.includes('quicktagcloud.com')
                 ? 'https://novelai.quicktagcloud.com/'
                 : `${API_BASE}/`;
     const res = await nodeHttpGet(imageUrl, {
@@ -461,9 +484,19 @@ export class AitagClient {
     });
     if (res.status < 200 || res.status >= 300) throw new Error(`图片加载失败 HTTP ${res.status}`);
     const buf = res.body;
-    await fsp.writeFile(filePath, buf).catch(() => {});
-    const headerCt = typeof res.headers['content-type'] === 'string' ? res.headers['content-type'] : contentType;
-    return { buffer: buf, contentType: headerCt };
+    if (buf.length > 25 * 1024 * 1024) {
+      throw new Error('图片体积超过 25MB 上限');
+    }
+    const headerCt = typeof res.headers['content-type'] === 'string' ? res.headers['content-type'].split(';')[0].trim().toLowerCase() : '';
+    if (headerCt && !headerCt.startsWith('image/') && headerCt !== 'application/octet-stream') {
+      throw new Error(`上游返回非图片响应 (${headerCt})`);
+    }
+    const safeCt = headerCt.startsWith('image/') ? headerCt : contentType;
+    const tmpPath = `${filePath}.${process.pid}.${Math.random().toString(36).slice(2, 7)}.tmp`;
+    await fsp.writeFile(tmpPath, buf).then(() => fsp.rename(tmpPath, filePath)).catch(() => {
+      void fsp.unlink(tmpPath).catch(() => {});
+    });
+    return { buffer: buf, contentType: safeCt };
   }
 
   getCacheStats(): { fileCount: number; totalBytes: number } {

@@ -228,6 +228,8 @@ export interface WorkflowRecord {
   seedPolicy?: SeedPolicy;
   loraStack?: LoraStackItem[];
   sourceFormat: 'api' | 'ui-converted';
+  rawUiGraph?: unknown;
+  needsCompile?: boolean;
 }
 
 export interface ExecutionJob {
@@ -249,6 +251,8 @@ export interface ExecutionJob {
   favorite?: boolean;
   sweepLabel?: string;
   promptSnapshot?: ComfyApiPrompt;
+  basePromptSnapshot?: ComfyApiPrompt;
+  loraStackSnapshot?: LoraStackItem[];
   paramsSummary?: Array<{ id: string; label: string; value: string }>;
   outputs: Array<{
     filename: string;

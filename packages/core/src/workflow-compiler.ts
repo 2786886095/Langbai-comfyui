@@ -141,7 +141,8 @@ function classifyGroupAndControl(
   inputKey: string,
   value: unknown,
   spec: ComfyInputSpec | undefined,
-  isCustomNode: boolean
+  isCustomNode: boolean,
+  inferredNegative = false
 ): {
   group: SemanticGroupId;
   controlType: WidgetControlType;
@@ -198,6 +199,7 @@ function classifyGroupAndControl(
     classLower.includes('wildcards');
 
   const isNegative =
+    inferredNegative ||
     titleLower.includes('negative') ||
     titleLower.includes('负向') ||
     titleLower.includes('反向') ||
@@ -402,6 +404,19 @@ export function compileWorkflowToSchema(
   const explicitPins = new Set(workflow.pinnedParamIds ?? []);
   const hasExplicitPins = explicitPins.size > 0;
 
+  // Infer negative conditioning node IDs by walking sampler/controlnet `negative` input links
+  const negativeNodeIds = new Set<string>();
+  const positiveNodeIds = new Set<string>();
+  for (const node of Object.values(workflow.prompt)) {
+    const inp = node.inputs ?? {};
+    if (isLinkValue(inp.negative)) negativeNodeIds.add(inp.negative[0]);
+    if (isLinkValue(inp.positive)) positiveNodeIds.add(inp.positive[0]);
+  }
+  // If a node is shared as both positive & negative (e.g. Flux guidance), do not force-mark negative
+  for (const id of positiveNodeIds) {
+    negativeNodeIds.delete(id);
+  }
+
   for (const [nodeId, node] of Object.entries(workflow.prompt)) {
     const schema = objectInfo?.[node.class_type];
     const nodeTitle =
@@ -445,7 +460,8 @@ export function compileWorkflowToSchema(
         inputKey,
         value,
         spec,
-        isCustomNode
+        isCustomNode,
+        negativeNodeIds.has(nodeId)
       );
 
       const paramId = `${nodeId}.${inputKey}`;
@@ -554,6 +570,67 @@ export function mergeLocalModelsIntoSchema(
 }
 
 /**
+ * Strips previously injected `langbai_lora_*` nodes and rewires downstream consumers
+ * back to the original upstream model/clip source so LoRAs can be cleanly toggled or reused.
+ */
+export function stripInjectedLoraStack(prompt: ComfyApiPrompt): ComfyApiPrompt {
+  const loraNodeIds = Object.keys(prompt).filter((id) => id.startsWith('langbai_lora_'));
+  if (loraNodeIds.length === 0) return prompt;
+
+  const cloned: ComfyApiPrompt = JSON.parse(JSON.stringify(prompt));
+  const loraSet = new Set(loraNodeIds);
+
+  const resolveUpstream = (ref: [string, number]): [string, number] => {
+    let cur: [string, number] = ref;
+    const visited = new Set<string>();
+    while (loraSet.has(cur[0]) && !visited.has(cur[0])) {
+      visited.add(cur[0]);
+      const node = cloned[cur[0]];
+      const key = cur[1] === 1 ? 'clip' : 'model';
+      const up = node?.inputs?.[key];
+      if (isLinkValue(up)) {
+        cur = up;
+      } else {
+        break;
+      }
+    }
+    return cur;
+  };
+
+  for (const [nodeId, node] of Object.entries(cloned)) {
+    if (loraSet.has(nodeId) || !node.inputs) continue;
+    for (const [k, v] of Object.entries(node.inputs)) {
+      if (isLinkValue(v) && loraSet.has(v[0])) {
+        node.inputs[k] = resolveUpstream(v);
+      }
+    }
+  }
+
+  for (const id of loraNodeIds) {
+    delete cloned[id];
+  }
+  return cloned;
+}
+
+const MODEL_LOADER_CLASSES = new Set([
+  'UNETLoader',
+  'UnetLoaderGGUF',
+  'CheckpointLoaderSimple',
+  'CheckpointLoader',
+  'CheckpointLoaderNF4',
+  'DiffusionModelLoaderKJ',
+]);
+
+const CLIP_LOADER_CLASSES = new Set([
+  'CLIPLoader',
+  'CLIPLoaderGGUF',
+  'DualCLIPLoader',
+  'DualCLIPLoaderGGUF',
+  'TripleCLIPLoader',
+  'QuadrupleCLIPLoader',
+]);
+
+/**
  * Dynamically injects enabled LoRA stack nodes into a ComfyUI API prompt graph
  * right before submission — zero manual node wiring required!
  */
@@ -561,20 +638,21 @@ export function injectLoraStack(
   prompt: ComfyApiPrompt,
   loraStack?: LoraStackItem[],
 ): ComfyApiPrompt {
+  const cleanBase = stripInjectedLoraStack(prompt);
   const activeLoras = (loraStack ?? []).filter((l) => l.enabled && l.name.trim());
-  if (activeLoras.length === 0) return prompt;
+  if (activeLoras.length === 0) return cleanBase;
 
-  const cloned: ComfyApiPrompt = JSON.parse(JSON.stringify(prompt));
+  const cloned: ComfyApiPrompt = JSON.parse(JSON.stringify(cleanBase));
   let modelSource: [string, number] | null = null;
   let clipSource: [string, number] | null = null;
 
   for (const [nodeId, node] of Object.entries(cloned)) {
     const ct = node.class_type;
-    if (!modelSource && (ct === 'UNETLoader' || ct === 'CheckpointLoaderSimple' || ct === 'CheckpointLoader')) {
+    if (!modelSource && (MODEL_LOADER_CLASSES.has(ct) || ct.startsWith('CheckpointLoader'))) {
       modelSource = [nodeId, 0];
       if (ct.startsWith('CheckpointLoader')) clipSource = [nodeId, 1];
     }
-    if (!clipSource && (ct === 'CLIPLoader' || ct === 'DualCLIPLoader' || ct === 'TripleCLIPLoader')) {
+    if (!clipSource && CLIP_LOADER_CLASSES.has(ct)) {
       clipSource = [nodeId, 0];
     }
   }
@@ -619,7 +697,7 @@ export function injectLoraStack(
 
   // Rewire all downstream consumers of the original model & clip outputs to the tail of the LoRA chain
   for (const [nodeId, node] of Object.entries(cloned)) {
-    if (injectedIds.has(nodeId)) continue;
+    if (injectedIds.has(nodeId) || !node.inputs) continue;
     for (const [k, v] of Object.entries(node.inputs)) {
       if (Array.isArray(v) && v.length === 2) {
         if (v[0] === origModel[0] && v[1] === origModel[1]) {
@@ -634,6 +712,18 @@ export function injectLoraStack(
   return cloned;
 }
 
+const WIDGET_TYPES = new Set(['INT', 'FLOAT', 'STRING', 'BOOLEAN', 'COMBO']);
+const CONTROL_AFTER_GENERATE_VALUES = new Set(['fixed', 'increment', 'decrement', 'randomize']);
+
+function isWidgetInputSpec(spec: ComfyInputSpec | undefined): boolean {
+  if (!spec) return false;
+  const cfg = spec[1] && typeof spec[1] === 'object' ? (spec[1] as Record<string, unknown>) : {};
+  if (cfg.forceInput === true) return false;
+  if (Array.isArray(spec[0])) return true;
+  if (typeof spec[0] === 'string') return WIDGET_TYPES.has(spec[0]);
+  return false;
+}
+
 /**
  * Converts a ComfyUI UI-format workflow (with `nodes` array & `links`) into
  * an API prompt graph best-effort, or passes through an existing API prompt.
@@ -641,7 +731,7 @@ export function injectLoraStack(
 export function normalizeWorkflowJson(
   raw: unknown,
   objectInfo?: ComfyObjectInfo
-): { prompt: ComfyApiPrompt; sourceFormat: 'api' | 'ui-converted' } {
+): { prompt: ComfyApiPrompt; sourceFormat: 'api' | 'ui-converted'; needsCompile?: boolean } {
   if (!raw || typeof raw !== 'object') {
     throw new Error('Invalid workflow JSON: expected an object.');
   }
@@ -679,33 +769,91 @@ export function normalizeWorkflowJson(
       }
     }
 
-    // Build Reroute pass-through map so wires passing through Reroute nodes stay intact!
+    const mutedIds = new Set<string>();
+    const rerouteIds = new Set<string>();
+    const bypassNodes = new Map<string, Record<string, unknown>>();
     const rerouteUpstream = new Map<string, [string, number]>();
+
     for (const rn of rawNodes) {
-      if (String(rn.type) === 'Reroute' && Array.isArray(rn.inputs)) {
-        const firstInput = rn.inputs[0] as Record<string, unknown> | undefined;
-        if (firstInput && typeof firstInput.link === 'number' && linksMap.has(firstInput.link)) {
-          rerouteUpstream.set(String(rn.id), linksMap.get(firstInput.link)!);
+      const id = String(rn.id);
+      const type = String(rn.type || '');
+      const mode = Number(rn.mode ?? 0);
+      if (mode === 2) {
+        mutedIds.add(id);
+        continue;
+      }
+      if (mode === 4) {
+        bypassNodes.set(id, rn);
+      }
+      if (type === 'Reroute') {
+        rerouteIds.add(id);
+        if (Array.isArray(rn.inputs)) {
+          const firstInput = rn.inputs[0] as Record<string, unknown> | undefined;
+          if (firstInput && typeof firstInput.link === 'number' && linksMap.has(firstInput.link)) {
+            rerouteUpstream.set(id, linksMap.get(firstInput.link)!);
+          }
         }
       }
     }
 
-    const resolveLink = (linkId: number): [string, number] | undefined => {
-      let cur = linksMap.get(linkId);
+    const resolveRef = (initial: [string, number] | undefined): [string, number] | undefined => {
+      let cur = initial;
       const visited = new Set<string>();
-      while (cur && rerouteUpstream.has(cur[0]) && !visited.has(cur[0])) {
-        visited.add(cur[0]);
-        cur = rerouteUpstream.get(cur[0]);
+      while (cur) {
+        const [nodeId, outSlot] = cur;
+        if (visited.has(nodeId)) return undefined; // cycle
+        visited.add(nodeId);
+
+        if (mutedIds.has(nodeId)) return undefined;
+
+        if (rerouteIds.has(nodeId)) {
+          const up = rerouteUpstream.get(nodeId);
+          if (!up) return undefined; // dangling Reroute with no upstream
+          cur = up;
+          continue;
+        }
+
+        const bypassed = bypassNodes.get(nodeId);
+        if (bypassed) {
+          // Pass-through: match output slot type to first connected input of same type (or fallback to slot index)
+          const outputs = Array.isArray(bypassed.outputs) ? (bypassed.outputs as Array<Record<string, unknown>>) : [];
+          const inputs = Array.isArray(bypassed.inputs) ? (bypassed.inputs as Array<Record<string, unknown>>) : [];
+          const outType = outputs[outSlot]?.type;
+          const matchingInput =
+            (outType ? inputs.find((inp) => inp.type === outType && typeof inp.link === 'number') : undefined) ||
+            (typeof inputs[outSlot]?.link === 'number' ? inputs[outSlot] : undefined) ||
+            inputs.find((inp) => typeof inp.link === 'number');
+          if (matchingInput && typeof matchingInput.link === 'number' && linksMap.has(matchingInput.link)) {
+            cur = linksMap.get(matchingInput.link)!;
+            continue;
+          }
+          return undefined;
+        }
+
+        return cur;
       }
-      return cur;
+      return undefined;
     };
 
+    const resolveLink = (linkId: number): [string, number] | undefined => {
+      return resolveRef(linksMap.get(linkId));
+    };
+
+    let needsCompile = false;
     const prompt: ComfyApiPrompt = {};
     for (const rawNode of rawNodes) {
       const nodeId = String(rawNode.id);
       const classType = String(rawNode.type || 'UnknownNode');
-      // Skip non-executable visual-only nodes
-      if (classType === 'Note' || classType === 'Reroute' || classType === 'MarkdownNote') {
+      const mode = Number(rawNode.mode ?? 0);
+
+      // Skip visual-only, muted (mode=2), and bypassed (mode=4) nodes
+      if (
+        mode === 2 ||
+        mode === 4 ||
+        classType === 'Note' ||
+        classType === 'Reroute' ||
+        classType === 'MarkdownNote'
+      ) {
         continue;
       }
 
@@ -726,28 +874,56 @@ export function normalizeWorkflowJson(
         }
       }
 
-      // Map widgets_values using /object_info if available, otherwise positional
-      const widgets = Array.isArray(rawNode.widgets_values) ? rawNode.widgets_values : [];
+      const rawWidgets = rawNode.widgets_values;
       const schema = objectInfo?.[classType];
-      if (schema) {
-        const orderedKeys = [
-          ...Object.keys(schema.input?.required ?? {}),
-          ...Object.keys(schema.input?.optional ?? {}),
-        ].filter((k) => !connectedNames.has(k));
 
-        let wi = 0;
-        for (const key of orderedKeys) {
-          if (wi >= widgets.length) break;
-          inputs[key] = widgets[wi++];
-          // ComfyUI UI adds a hidden "control_after_generate" widget right after seed
-          if ((key === 'seed' || key === 'noise_seed') && typeof widgets[wi] === 'string') {
-            wi++;
+      if (rawWidgets && typeof rawWidgets === 'object' && !Array.isArray(rawWidgets)) {
+        // Object-shaped widgets_values (e.g. VHS_VideoCombine, rgthree)
+        for (const [k, v] of Object.entries(rawWidgets as Record<string, unknown>)) {
+          if (!connectedNames.has(k)) {
+            inputs[k] = v;
           }
         }
       } else {
-        widgets.forEach((val, idx) => {
-          inputs[`param_${idx}`] = val;
-        });
+        const widgets = Array.isArray(rawWidgets) ? rawWidgets : [];
+        if (schema) {
+          const allInputEntries: Array<[string, ComfyInputSpec]> = [
+            ...Object.entries(schema.input?.required ?? {}),
+            ...Object.entries(schema.input?.optional ?? {}),
+          ];
+          const widgetEntries = allInputEntries.filter(([, spec]) => isWidgetInputSpec(spec));
+
+          let wi = 0;
+          for (const [key] of widgetEntries) {
+            if (wi >= widgets.length) break;
+            if (connectedNames.has(key)) {
+              // Widget was converted to a linked input; LiteGraph still serializes its placeholder slot
+              wi++;
+              if (
+                (key === 'seed' || key === 'noise_seed') &&
+                typeof widgets[wi] === 'string' &&
+                CONTROL_AFTER_GENERATE_VALUES.has(widgets[wi] as string)
+              ) {
+                wi++;
+              }
+              continue;
+            }
+            inputs[key] = widgets[wi++];
+            // ComfyUI UI adds a hidden "control_after_generate" widget right after seed
+            if (
+              (key === 'seed' || key === 'noise_seed') &&
+              typeof widgets[wi] === 'string' &&
+              CONTROL_AFTER_GENERATE_VALUES.has(widgets[wi] as string)
+            ) {
+              wi++;
+            }
+          }
+        } else {
+          if (widgets.length > 0) needsCompile = true;
+          widgets.forEach((val, idx) => {
+            inputs[`param_${idx}`] = val;
+          });
+        }
       }
 
       prompt[nodeId] = {
@@ -759,7 +935,16 @@ export function normalizeWorkflowJson(
       };
     }
 
-    return { prompt, sourceFormat: 'ui-converted' };
+    // Final sanity pass: drop any dangling links pointing to omitted nodes
+    for (const node of Object.values(prompt)) {
+      for (const [k, v] of Object.entries(node.inputs)) {
+        if (isLinkValue(v) && !prompt[v[0]]) {
+          delete node.inputs[k];
+        }
+      }
+    }
+
+    return { prompt, sourceFormat: 'ui-converted', needsCompile };
   }
 
   throw new Error('Unrecognized ComfyUI workflow format. Please export as API format or standard ComfyUI JSON.');

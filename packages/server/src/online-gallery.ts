@@ -173,19 +173,29 @@ export class MultiGalleryClient {
     safeOnly: boolean,
     sort = 'popular',
   ): Promise<UnifiedGalleryPage> {
-    const tokens = query
+    const rawTokens = query
       .split(/[\s,，]+/)
       .map((t) => t.trim().replaceAll(' ', '_'))
       .filter(Boolean);
-    if (safeOnly && !tokens.some((t) => t.startsWith('rating:'))) {
+    const tokens: string[] = [];
+    // Safe mode MUST take priority over user tags so Danbooru's 2-tag anonymous limit never slices off rating:g
+    if (safeOnly) {
+      const nonRating = rawTokens.filter((t) => !t.toLowerCase().startsWith('rating:'));
       tokens.push('rating:g');
-    }
-    if (sort === 'popular' && tokens.length < 2 && !tokens.some((t) => t.startsWith('order:'))) {
-      tokens.push('order:rank');
+      if (nonRating.length > 0) {
+        tokens.push(nonRating[0]);
+      } else if (sort === 'popular' && !nonRating.some((t) => t.startsWith('order:'))) {
+        tokens.push('order:rank');
+      }
+    } else {
+      tokens.push(...rawTokens);
+      if (sort === 'popular' && tokens.length < 2 && !tokens.some((t) => t.startsWith('order:'))) {
+        tokens.push('order:rank');
+      }
     }
     // Danbooru anonymous search allows up to 2 tags
     const tagStr = tokens.slice(0, 2).join(' ');
-    const key = `booru:${source}:${tagStr}:${page}:${pageSize}`;
+    const key = `booru:${source}:${safeOnly ? 'safe' : 'all'}:${tagStr}:${page}:${pageSize}`;
 
     return getCached(key, 5 * 60_000, async () => {
       const tryHost = async (host: string) => {
@@ -240,9 +250,22 @@ export class MultiGalleryClient {
       if (res.status < 200 || res.status >= 300) {
         throw new Error(`${source} 请求失败 (HTTP ${res.status})`);
       }
-      const posts = JSON.parse(res.body.toString('utf-8')) as Array<Record<string, unknown>>;
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(res.body.toString('utf-8'));
+      } catch {
+        throw new Error(`${source} 返回了非 JSON 响应（可能触发了上游风控页）`);
+      }
+      if (!Array.isArray(parsedJson)) {
+        throw new Error(`${source} 返回格式异常`);
+      }
+      const posts = parsedJson as Array<Record<string, unknown>>;
       const items: UnifiedGalleryItem[] = posts
-        .filter((p) => p.preview_file_url || p.large_file_url || p.file_url)
+        .filter((p) => {
+          if (!(p.preview_file_url || p.large_file_url || p.file_url)) return false;
+          if (safeOnly && String(p.rating || '').toLowerCase() !== 'g') return false;
+          return true;
+        })
         .map((p) => {
           const artists = splitTags(p.tag_string_artist);
           const characters = splitTags(p.tag_string_character);
@@ -637,93 +660,118 @@ export class MultiGalleryClient {
     const cat = TAGS_GALLERY_CATEGORIES.some((c) => c.id === category) ? category : 'artist';
     const ver = modelVersion === 'v4-5' ? 'v4-5' : 'v5';
     const offset = (page - 1) * pageSize;
-    const upstreamPage = Math.floor(offset / 100) + 1;
-    const key = `tagsgallery:v3:${ver}:${cat}:${query}:${upstreamPage}:${sort}`;
+    const startUpstreamPage = Math.floor(offset / 100) + 1;
+    const endUpstreamPage = Math.floor((offset + pageSize - 1) / 100) + 1;
 
-    const parsed = await getCached(key, 10 * 60_000, async () => {
-      const basePath = cat === 'artist' ? `/${ver}` : `/${ver}/${cat}`;
-      const u = new URL(basePath, 'https://tags.gallery');
-      if (upstreamPage > 1) u.searchParams.set('p', String(upstreamPage));
-      if (query) u.searchParams.set('q', query);
-      if (sort === 'count' || sort === 'name') u.searchParams.set('s', sort);
+    const fetchUpstreamPage = async (upstreamPage: number) => {
+      const key = `tagsgallery:v3:${ver}:${cat}:${query}:${upstreamPage}:${sort}`;
+      return getCached(key, 10 * 60_000, async () => {
+        const basePath = cat === 'artist' ? `/${ver}` : `/${ver}/${cat}`;
+        const u = new URL(basePath, 'https://tags.gallery');
+        if (upstreamPage > 1) u.searchParams.set('p', String(upstreamPage));
+        if (query) u.searchParams.set('q', query);
+        if (sort === 'count' || sort === 'name') u.searchParams.set('s', sort);
 
-      const res = await nodeHttpGet(u.toString(), {
-        Accept: 'text/html',
-        Referer: 'https://tags.gallery/',
-        'User-Agent': USER_AGENT,
-      });
-      if (res.status === 403) {
-        throw new Error(`TAGs·${ver.toUpperCase()} 当前出口 IP 触发了 Cloudflare 盾/人机验证 (HTTP 403)，请切换代理节点或在浏览器中打开原站。`);
-      }
-      if (res.status < 200 || res.status >= 300) {
-        throw new Error(`TAGs·${ver.toUpperCase()} 请求失败 (HTTP ${res.status}，请检查网络代理)`);
-      }
-      const html = res.body
-        .toString('utf-8')
-        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-        .replace(/<!--[\s\S]*?-->/g, '');
-      const plain = decodeHtml(html.replace(/<[^>]*>/g, ' '));
-      const countMatch = plain.match(/hits=\s*([\d,]+)/);
-      const total = countMatch ? Number(countMatch[1].replaceAll(',', '')) : 0;
-
-      const parseAttrs = (raw: string) =>
-        Object.fromEntries(
-          [...raw.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map((m) => [
-            m[1].toLowerCase(),
-            decodeHtml(m[2] ?? m[3] ?? ''),
-          ]),
-        );
-
-      const items: UnifiedGalleryItem[] = [];
-      const seenIds = new Set<string>();
-      const validPrefixes = [`/${cat}/`, `/${ver}/${cat}/`];
-      for (const m of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
-        const attrs = parseAttrs(m[1] || '');
-        const href = attrs.href || '';
-        const matchedPrefix = validPrefixes.find((p) => href.startsWith(p));
-        if (!matchedPrefix || href.includes('?') || href.includes('#')) continue;
-        const inner = m[2] || '';
-        if (!/<img\b/i.test(inner) && !attrs['aria-label']) continue;
-        const itemId = `${ver}:${href.slice(1)}`;
-        if (seenIds.has(itemId)) continue;
-        seenIds.add(itemId);
-
-        const imgAttrs = parseAttrs(inner.match(/<img\b([^>]*)>/i)?.[1] ?? '');
-        const srcAttrs = parseAttrs(inner.match(/<source\b([^>]*)>/i)?.[1] ?? '');
-        const aria = (attrs['aria-label'] || attrs.title || '').replace(/^(?:Open detail|詳細を開く|打开详情|打開詳情|상세 열기)[:：]\s*/i, '').trim();
-        const tag = imgAttrs.alt?.trim() || aria || decodeURIComponent(href.slice(matchedPrefix.length)).replaceAll('_', ' ');
-        const rawImg = imgAttrs.src ? new URL(imgAttrs.src, 'https://tags.gallery').toString() : '';
-        const rawSrcset = srcAttrs.srcset?.split(/\s|,/)[0]
-          ? new URL(srcAttrs.srcset.split(/\s|,/)[0], 'https://tags.gallery').toString()
-          : '';
-        const previewUrl = rawSrcset || rawImg;
-        const displayUrl = rawImg || rawSrcset;
-        items.push({
-          source: 'tags-gallery',
-          id: itemId,
-          kind: 'work',
-          title: tag,
-          author: cat === 'artist' ? tag : `TAGs·${ver.toUpperCase()}`,
-          previewUrl,
-          displayUrl,
-          downloadUrl: displayUrl,
-          width: Number(imgAttrs.width) || 0,
-          height: Number(imgAttrs.height) || 0,
-          prompt: tag,
-          sourceUrl: `https://tags.gallery${href}`,
+        const res = await nodeHttpGet(u.toString(), {
+          Accept: 'text/html',
+          Referer: 'https://tags.gallery/',
+          'User-Agent': USER_AGENT,
         });
-      }
-      return { total: total || items.length, items };
-    });
+        if (res.status === 403) {
+          throw new Error(`TAGs·${ver.toUpperCase()} 当前出口 IP 触发了 Cloudflare 盾/人机验证 (HTTP 403)，请切换代理节点或在浏览器中打开原站。`);
+        }
+        if (res.status < 200 || res.status >= 300) {
+          throw new Error(`TAGs·${ver.toUpperCase()} 请求失败 (HTTP ${res.status}，请检查网络代理)`);
+        }
+        const html = res.body
+          .toString('utf-8')
+          .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+          .replace(/<!--[\s\S]*?-->/g, '');
+        const plain = decodeHtml(html.replace(/<[^>]*>/g, ' '));
+        const countMatch = plain.match(/hits=\s*([\d,]+)/);
+        const total = countMatch ? Number(countMatch[1].replaceAll(',', '')) : 0;
 
-    const sliceStart = offset % 100;
-    const pageItems = parsed.items.slice(sliceStart, sliceStart + pageSize);
+        const parseAttrs = (raw: string) =>
+          Object.fromEntries(
+            [...raw.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map((m) => [
+              m[1].toLowerCase(),
+              decodeHtml(m[2] ?? m[3] ?? ''),
+            ]),
+          );
+
+        const safeAbsUrl = (raw?: string): string => {
+          if (!raw) return '';
+          try {
+            return new URL(raw, 'https://tags.gallery').toString();
+          } catch {
+            return '';
+          }
+        };
+
+        const items: UnifiedGalleryItem[] = [];
+        const seenIds = new Set<string>();
+        const validPrefixes = [`/${cat}/`, `/${ver}/${cat}/`];
+        for (const m of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
+          const attrs = parseAttrs(m[1] || '');
+          const href = attrs.href || '';
+          const matchedPrefix = validPrefixes.find((p) => href.startsWith(p));
+          if (!matchedPrefix || href.includes('?') || href.includes('#')) continue;
+          const inner = m[2] || '';
+          if (!/<img\b/i.test(inner) && !attrs['aria-label']) continue;
+          const itemId = `${ver}:${href.slice(1)}`;
+          if (seenIds.has(itemId)) continue;
+          seenIds.add(itemId);
+
+          const imgAttrs = parseAttrs(inner.match(/<img\b([^>]*)>/i)?.[1] ?? '');
+          const srcAttrs = parseAttrs(inner.match(/<source\b([^>]*)>/i)?.[1] ?? '');
+          const aria = (attrs['aria-label'] || attrs.title || '').replace(/^(?:Open detail|詳細を開く|打开详情|打開詳情|상세 열기)[:：]\s*/i, '').trim();
+          let fallbackTag = href.slice(matchedPrefix.length).replaceAll('_', ' ');
+          try {
+            fallbackTag = decodeURIComponent(href.slice(matchedPrefix.length)).replaceAll('_', ' ');
+          } catch {
+            // keep raw fallback
+          }
+          const tag = imgAttrs.alt?.trim() || aria || fallbackTag;
+          const rawImg = safeAbsUrl(imgAttrs.src);
+          const rawSrcset = safeAbsUrl(srcAttrs.srcset?.split(/\s|,/)[0]);
+          const previewUrl = rawSrcset || rawImg;
+          const displayUrl = rawImg || rawSrcset;
+          items.push({
+            source: 'tags-gallery',
+            id: itemId,
+            kind: 'work',
+            title: tag,
+            author: cat === 'artist' ? tag : `TAGs·${ver.toUpperCase()}`,
+            previewUrl,
+            displayUrl,
+            downloadUrl: displayUrl,
+            width: Number(imgAttrs.width) || 0,
+            height: Number(imgAttrs.height) || 0,
+            prompt: tag,
+            sourceUrl: `https://tags.gallery${href}`,
+          });
+        }
+        return { total: total || items.length, items };
+      });
+    };
+
+    const firstPage = await fetchUpstreamPage(startUpstreamPage);
+    let combined = [...firstPage.items];
+    let total = firstPage.total;
+    if (endUpstreamPage > startUpstreamPage && firstPage.items.length >= 100) {
+      const nextPage = await fetchUpstreamPage(endUpstreamPage).catch(() => ({ total, items: [] as UnifiedGalleryItem[] }));
+      combined = [...combined, ...nextPage.items];
+      if (nextPage.total > total) total = nextPage.total;
+    }
+
+    const sliceStart = offset - (startUpstreamPage - 1) * 100;
+    const pageItems = combined.slice(sliceStart, sliceStart + pageSize);
     return {
       source: 'tags-gallery',
       page,
       pageSize,
-      total: parsed.total,
-      hasMore: offset + pageItems.length < parsed.total,
+      total,
+      hasMore: offset + pageItems.length < total,
       collections: TAGS_GALLERY_CATEGORIES.map((c) => ({ id: c.id, title: c.label })),
       items: pageItems,
     };

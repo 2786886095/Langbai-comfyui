@@ -110,7 +110,7 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({
           <input
             ref={fileRef}
             type="file"
-            accept=".json,application/json"
+            accept=".json,application/json,.png,image/png"
             onChange={handleImport}
             className="hidden"
           />

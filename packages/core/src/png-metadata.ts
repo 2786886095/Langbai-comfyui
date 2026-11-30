@@ -47,11 +47,39 @@ export function extractComfyMetadataFromPng(bytes: Uint8Array): {
       if (nullIdx > 0) {
         const keyword = latin1.decode(chunkData.subarray(0, nullIdx));
         if (keyword === 'prompt' || keyword === 'workflow') {
-          const text = decoder.decode(chunkData.subarray(nullIdx + 1));
+          // PNG tEXt chunks are ISO-8859-1 (Latin-1) per PNG spec
+          const text = latin1.decode(chunkData.subarray(nullIdx + 1));
           try {
             result[keyword] = JSON.parse(text);
           } catch {
-            // ignore malformed JSON chunk
+            // Fallback to UTF-8 if writer emitted raw UTF-8 into tEXt
+            try {
+              result[keyword] = JSON.parse(decoder.decode(chunkData.subarray(nullIdx + 1)));
+            } catch {
+              // ignore malformed JSON chunk
+            }
+          }
+        }
+      }
+    } else if (type === 'iTXt') {
+      const chunkData = bytes.subarray(dataStart, dataEnd);
+      const nullIdx = chunkData.indexOf(0);
+      if (nullIdx > 0 && nullIdx + 3 < chunkData.length) {
+        const keyword = latin1.decode(chunkData.subarray(0, nullIdx));
+        const compressionFlag = chunkData[nullIdx + 1];
+        // nullIdx + 2 is compressionMethod; languageTag starts at nullIdx + 3
+        if ((keyword === 'prompt' || keyword === 'workflow') && compressionFlag === 0) {
+          const langEnd = chunkData.indexOf(0, nullIdx + 3);
+          if (langEnd >= 0) {
+            const transEnd = chunkData.indexOf(0, langEnd + 1);
+            if (transEnd >= 0) {
+              const text = decoder.decode(chunkData.subarray(transEnd + 1));
+              try {
+                result[keyword] = JSON.parse(text);
+              } catch {
+                // ignore malformed JSON chunk
+              }
+            }
           }
         }
       }

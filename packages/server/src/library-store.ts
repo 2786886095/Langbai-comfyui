@@ -230,15 +230,26 @@ export class LibraryStore {
         };
       }
     } catch {
-      // fallback
+      try {
+        if (fs.existsSync(this.filePath)) {
+          fs.copyFileSync(this.filePath, `${this.filePath}.corrupt.${Date.now()}`);
+        }
+      } catch {
+        // ignore backup error
+      }
     }
     return structuredClone(DEFAULT_LIBRARY);
   }
 
   private save(): void {
-    const tmp = `${this.filePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf-8');
-    fs.renameSync(tmp, this.filePath);
+    try {
+      fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+      const tmp = `${this.filePath}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf-8');
+      fs.renameSync(tmp, this.filePath);
+    } catch (err) {
+      console.error('[library-store] Failed to persist library state:', err);
+    }
   }
 
   getState(): LibraryState {
@@ -250,7 +261,14 @@ export class LibraryStore {
     if (input.id) {
       const idx = this.state.positivePresets.findIndex((p) => p.id === input.id);
       if (idx >= 0) {
-        this.state.positivePresets[idx] = { ...this.state.positivePresets[idx], ...input, updatedAt: now };
+        const prev = this.state.positivePresets[idx];
+        this.state.positivePresets[idx] = {
+          ...prev,
+          name: input.name.trim() || prev.name,
+          prompt: input.prompt,
+          category: input.category?.trim() || prev.category,
+          updatedAt: now,
+        };
         this.save();
         return this.state.positivePresets[idx];
       }

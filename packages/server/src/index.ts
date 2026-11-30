@@ -19,9 +19,10 @@ import {
   mergeLocalModelsIntoSchema,
   normalizeWorkflowJson,
   PRESET_WORKFLOWS,
+  stripInjectedLoraStack,
   WorkflowRecord,
 } from '@langbai/core';
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { store } from './store.js';
 import {
   clearComfyQueue,
@@ -272,7 +273,18 @@ const PORT = Number(process.env.LANGBAI_PORT || 3900);
 const CLIENT_ID = `langbai-workbench-${crypto.randomUUID().slice(0, 8)}`;
 
 const app = express();
-app.use(cors());
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      // Allow non-browser clients (MCP/curl/Electron file://) and localhost/127.0.0.1 dev/prod frontends
+      if (!origin || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin)) {
+        callback(null, true);
+      } else {
+        callback(null, false);
+      }
+    },
+  }),
+);
 app.use(express.json({ limit: '20mb' }));
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
@@ -305,7 +317,12 @@ comfyWsBridge.setListener((ev) => {
   if (!ev.promptId) return;
   const job = store.getState().jobs.find((j) => j.promptId === ev.promptId);
   if (!job) return;
+  // Never overwrite a terminal job state with late progress frames
+  if (job.status === 'completed' || job.status === 'failed' || job.status === 'interrupted') {
+    return;
+  }
 
+  let terminal = false;
   if (ev.nodeId) {
     job.currentNode = ev.nodeId;
     job.currentNodeTitle =
@@ -318,17 +335,27 @@ comfyWsBridge.setListener((ev) => {
     job.maxSteps = ev.maxSteps;
     job.progress = Math.min(98, Math.round((ev.step / ev.maxSteps) * 100));
   }
-  if (ev.error) {
+  if (ev.interrupted) {
+    job.status = 'interrupted';
+    job.error = '任务已手动中断';
+    job.finishedAt = Date.now();
+    job.durationMs = job.finishedAt - job.startedAt;
+    terminal = true;
+  } else if (ev.error) {
     job.status = 'failed';
     job.error = ev.error;
     job.finishedAt = Date.now();
     job.durationMs = job.finishedAt - job.startedAt;
+    terminal = true;
   }
-  store.updateJob(job.id, job);
+  if (terminal) {
+    store.updateJob(job.id, job);
+  }
   broadcast('job:updated', job);
 });
 
 let latestRemoteStats: Record<string, unknown> | undefined;
+let missedProbeCount = 0;
 
 async function refreshActiveInstanceHealth() {
   const active = store.getActiveInstance();
@@ -339,16 +366,37 @@ async function refreshActiveInstanceHealth() {
   latestRemoteStats = probe.systemStats;
 
   if (probe.online) {
+    missedProbeCount = 0;
     comfyWsBridge.connect(active, CLIENT_ID);
     if (!store.getObjectInfo(active.id)) {
       const info = await fetchObjectInfo(active);
       if (info) {
         store.setObjectInfo(active.id, info);
+        // Re-compile any offline-imported UI workflows now that /object_info is available
+        for (const wf of store.getState().workflows) {
+          if (wf.needsCompile && wf.rawUiGraph) {
+            try {
+              const recompiled = normalizeWorkflowJson(wf.rawUiGraph, info);
+              wf.prompt = recompiled.prompt;
+              wf.needsCompile = false;
+              wf.updatedAt = Date.now();
+              store.upsertWorkflow(wf);
+            } catch {
+              // ignore
+            }
+          }
+        }
         broadcast('nodes:updated', { instanceId: active.id, count: Object.keys(info).length });
       }
     }
   } else {
-    comfyWsBridge.disconnect();
+    missedProbeCount += 1;
+    const hasRunningJob = store
+      .getState()
+      .jobs.some((j) => j.instanceId === active.id && (j.status === 'running' || j.status === 'queued'));
+    if (!hasRunningJob && missedProbeCount >= 2) {
+      comfyWsBridge.disconnect();
+    }
   }
 }
 
@@ -536,10 +584,10 @@ app.post('/api/instances/:id/stop', async (req, res) => {
     return;
   }
 
-  // Local external ComfyUI (only loopback 127.0.0.1 / localhost allowed)
+  // Local external ComfyUI (only loopback 127.0.0.1 / localhost / ::1 allowed + process identity check)
   try {
     const u = new URL(inst.url);
-    const isLocal = u.hostname === '127.0.0.1' || u.hostname === 'localhost';
+    const isLocal = u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]' || u.hostname === '::1';
     const portNum = Number(u.port) || (u.protocol === 'https:' ? 443 : 80);
     if (!isLocal || !Number.isInteger(portNum) || portNum < 1024) {
       res.status(400).json({ error: '远程服务器不支持从本机直接强杀进程，请在远端主机关闭。' });
@@ -554,7 +602,7 @@ app.post('/api/instances/:id/stop', async (req, res) => {
         const cols = line.trim().split(/\s+/);
         const localAddr = cols[1] || '';
         const pid = cols[cols.length - 1] || '';
-        if ((localAddr.endsWith(`:${portNum}`)) && /^\d+$/.test(pid) && Number(pid) > 4) {
+        if (localAddr.endsWith(`:${portNum}`) && /^\d+$/.test(pid) && Number(pid) > 4) {
           pids.add(pid);
         }
       }
@@ -565,18 +613,43 @@ app.post('/api/instances/:id/stop', async (req, res) => {
         res.json({ ok: true, message: `端口 ${portNum} 当前未在运行` });
         return;
       }
+      const verifiedPids: string[] = [];
       for (const pid of pids) {
-        execSync(`taskkill /PID ${pid} /T /F`, { timeout: 5000, stdio: 'ignore' });
+        try {
+          const cmdInfo = execFileSync(
+            'powershell',
+            [
+              '-NoProfile',
+              '-Command',
+              `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" | Select-Object -ExpandProperty CommandLine) -join ' '`,
+            ],
+            { encoding: 'utf-8', timeout: 3000 },
+          ).toLowerCase();
+          if (cmdInfo.includes('python') && (cmdInfo.includes('main.py') || cmdInfo.includes('comfyui'))) {
+            verifiedPids.push(pid);
+          }
+        } catch {
+          // skip unverified PID
+        }
+      }
+      if (verifiedPids.length === 0) {
+        res.status(409).json({
+          error: `端口 ${portNum} 监听的进程不是 ComfyUI (Python main.py)，为避免误杀其他软件已取消操作。`,
+        });
+        return;
+      }
+      for (const pid of verifiedPids) {
+        execFileSync('taskkill', ['/PID', pid, '/T', '/F'], { timeout: 5000, stdio: 'ignore' });
       }
       inst.status = 'offline';
       store.save();
       broadcast('instances:updated', store.getState().instances);
-      res.json({ ok: true, message: `已关闭本机实例 ${inst.name}（端口 ${portNum}，已释放显存）` });
+      res.json({ ok: true, message: `已关闭本机 ComfyUI 实例 ${inst.name}（端口 ${portNum}，已释放显存）` });
       return;
     }
     res.status(400).json({ error: '当前系统暂不支持按端口自动关闭外部进程' });
   } catch (err) {
-    res.status(500).json({ error: `关闭实例失败：${err instanceof Error ? err.message : String(err)}` });
+    res.status(400).json({ error: `关闭实例失败：${err instanceof Error ? err.message : String(err)}` });
   }
 });
 
@@ -705,7 +778,7 @@ app.get('/api/workflows', (_req, res) => {
 app.get('/api/workflows/active/compiled', (_req, res) => {
   const wf = store.getActiveWorkflow();
   const objectInfo = store.getObjectInfo(store.getActiveInstance().id);
-  const compiled = compileWorkflowToSchema(wf, objectInfo);
+  const compiled = compileWithLocalModels(wf, objectInfo);
   res.json({ workflow: wf, compiled });
 });
 
@@ -715,9 +788,11 @@ app.post('/api/workflows/:id/activate', (req, res) => {
     res.status(404).json({ error: 'Workflow not found' });
     return;
   }
-  const compiled = compileWorkflowToSchema(wf, store.getObjectInfo(store.getActiveInstance().id));
-  broadcast('workflow:activated', { workflow: wf, compiled });
-  res.json({ workflow: wf, compiled });
+  const objectInfo = store.getObjectInfo(store.getActiveInstance().id);
+  const compiled = compileWithLocalModels(wf, objectInfo);
+  const missingNodes = detectMissingNodes(wf.prompt, objectInfo);
+  broadcast('workflow:activated', { workflow: wf, compiled, missingNodes });
+  res.json({ workflow: wf, compiled, missingNodes });
 });
 
 app.post('/api/workflows/import', (req, res) => {
@@ -729,7 +804,7 @@ app.post('/api/workflows/import', (req, res) => {
       json: unknown;
     };
     const objectInfo = store.getObjectInfo(store.getActiveInstance().id);
-    const { prompt, sourceFormat } = normalizeWorkflowJson(json, objectInfo);
+    const { prompt, sourceFormat, needsCompile } = normalizeWorkflowJson(json, objectInfo);
     const wf: WorkflowRecord = {
       id: `wf-${crypto.randomUUID().slice(0, 8)}`,
       name: name?.trim() || `导入工作流 ${new Date().toLocaleTimeString()}`,
@@ -740,12 +815,15 @@ app.post('/api/workflows/import', (req, res) => {
       prompt,
       pinnedParamIds: [],
       sourceFormat,
+      rawUiGraph: sourceFormat === 'ui-converted' ? json : undefined,
+      needsCompile: Boolean(needsCompile),
     };
     store.upsertWorkflow(wf);
     store.setActiveWorkflow(wf.id);
-    const compiled = compileWorkflowToSchema(wf, objectInfo);
-    broadcast('workflow:activated', { workflow: wf, compiled });
-    res.json({ workflow: wf, compiled });
+    const compiled = compileWithLocalModels(wf, objectInfo);
+    const missingNodes = detectMissingNodes(wf.prompt, objectInfo);
+    broadcast('workflow:activated', { workflow: wf, compiled, missingNodes });
+    res.json({ workflow: wf, compiled, missingNodes });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
@@ -753,20 +831,24 @@ app.post('/api/workflows/import', (req, res) => {
 
 // Update parameters on active workflow (used by UI and MCP Agent!)
 app.patch('/api/workflows/active/params', (req, res) => {
-  const { overrides } = req.body as { overrides: Record<string, unknown> };
+  const { overrides, workflowId } = req.body as { overrides: Record<string, unknown>; workflowId?: string };
   if (!overrides || typeof overrides !== 'object') {
     res.status(400).json({ error: 'overrides object is required' });
     return;
   }
-  const wf = store.getActiveWorkflow();
+  const wf = workflowId
+    ? store.getState().workflows.find((w) => w.id === workflowId) ?? store.getActiveWorkflow()
+    : store.getActiveWorkflow();
   const objectInfo = store.getObjectInfo(store.getActiveInstance().id);
-  const currentSchema = compileWorkflowToSchema(wf, objectInfo);
+  const currentSchema = compileWithLocalModels(wf, objectInfo);
   wf.prompt = applyParamOverrides(wf.prompt, overrides, currentSchema);
   wf.updatedAt = Date.now();
   store.upsertWorkflow(wf);
 
-  const compiled = compileWorkflowToSchema(wf, objectInfo);
-  broadcast('workflow:updated', { workflow: wf, compiled });
+  const compiled = compileWithLocalModels(wf, objectInfo);
+  if (wf.id === store.getActiveWorkflow().id) {
+    broadcast('workflow:updated', { workflow: wf, compiled });
+  }
   res.json({ workflow: wf, compiled });
 });
 
@@ -775,7 +857,7 @@ app.post('/api/workflows/active/pin', (req, res) => {
   const { paramId, pinned } = req.body as { paramId: string; pinned: boolean };
   const wf = store.getActiveWorkflow();
   const objectInfo = store.getObjectInfo(store.getActiveInstance().id);
-  const currentSchema = compileWorkflowToSchema(wf, objectInfo);
+  const currentSchema = compileWithLocalModels(wf, objectInfo);
 
   // Materialize implicit pins on first manual edit
   const pinSet = new Set(
@@ -789,7 +871,7 @@ app.post('/api/workflows/active/pin', (req, res) => {
   wf.pinnedParamIds = Array.from(pinSet);
   wf.updatedAt = Date.now();
   store.upsertWorkflow(wf);
-  const compiled = compileWorkflowToSchema(wf, objectInfo);
+  const compiled = compileWithLocalModels(wf, objectInfo);
   broadcast('workflow:updated', { workflow: wf, compiled });
   res.json({ workflow: wf, compiled });
 });
@@ -887,19 +969,20 @@ app.get('/api/models', (_req, res) => {
     path?: string;
   }> = [];
 
-  const scanDirFiles = (dir: string, catId: string, catLabel: string, seen: Set<string>, depth = 0) => {
+  const scanDirFiles = (aliasRoot: string, dir: string, catId: string, catLabel: string, seen: Set<string>, depth = 0) => {
     if (!fs.existsSync(dir) || depth > 3) return;
     try {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory() && depth < 3) {
-          scanDirFiles(full, catId, catLabel, seen, depth + 1);
+          scanDirFiles(aliasRoot, full, catId, catLabel, seen, depth + 1);
         } else if (entry.isFile() && MODEL_EXT.test(entry.name)) {
-          if (seen.has(entry.name)) continue;
-          seen.add(entry.name);
+          const relName = path.relative(aliasRoot, full);
+          if (seen.has(relName)) continue;
+          seen.add(relName);
           const stat = fs.statSync(full);
           items.push({
-            name: entry.name,
+            name: relName,
             category: catId,
             categoryLabel: catLabel,
             source: 'local-disk',
@@ -917,7 +1000,8 @@ app.get('/api/models', (_req, res) => {
     const seen = new Set<string>();
     for (const rootDir of scanRoots) {
       for (const alias of cat.aliases) {
-        scanDirFiles(path.join(rootDir, alias), cat.id, cat.label, seen);
+        const aliasRoot = path.join(rootDir, alias);
+        scanDirFiles(aliasRoot, aliasRoot, cat.id, cat.label, seen);
       }
     }
     const spec = info?.[cat.objectInfoNode]?.input?.required?.[cat.inputKey];
@@ -988,15 +1072,19 @@ app.post('/api/models/download', async (req, res) => {
   const managed = store.getState().instances.find((i) => i.type === 'local-managed');
   const modelsRoot = managed?.localPath
     ? path.join(managed.localPath, 'models')
-    : path.resolve(process.cwd(), '../../data/comfyui-local/models');
-  const task = await localModelDownloader.startDownload(
-    modelsRoot,
-    url,
-    targetDir || 'checkpoints',
-    filename,
-    store.getKernelSettings()
-  );
-  res.json(task);
+    : path.join(DATA_DIR, 'comfyui-local', 'models');
+  try {
+    const task = await localModelDownloader.startDownload(
+      modelsRoot,
+      url,
+      targetDir || 'checkpoints',
+      filename,
+      store.getKernelSettings()
+    );
+    res.json(task);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
 });
 
 app.delete('/api/models/download/:id', (req, res) => {
@@ -1081,11 +1169,12 @@ app.post('/api/nodes/install-missing', async (req, res) => {
 app.get('/api/nodes', async (req, res) => {
   const active = store.getActiveInstance();
   let info = store.getObjectInfo(active.id);
-  if (!info && req.query.refresh === 'true') {
+  if (!info || req.query.refresh === 'true') {
     const fetched = await fetchObjectInfo(active);
     if (fetched) {
       store.setObjectInfo(active.id, fetched);
       info = fetched;
+      broadcast('nodes:updated', { instanceId: active.id, count: Object.keys(fetched).length });
     }
   }
   const search = String(req.query.search || '').toLowerCase();
@@ -1128,7 +1217,17 @@ app.post('/api/execute', async (req, res) => {
   const schema = compileWorkflowToSchema(activeWorkflow, objectInfo);
 
   // Build run matrix (either parameter sweep or batchCount with seed stepping)
-  const runs: Array<{ runOverrides: Record<string, unknown>; sweepLabel?: string }> = [];
+  if (sweep !== undefined) {
+    if (!sweep.paramId || !Array.isArray(sweep.values) || sweep.values.length === 0) {
+      res.status(400).json({ error: 'sweep.paramId and a non-empty sweep.values array (1–12 items) are required' });
+      return;
+    }
+  }
+  const runs: Array<{
+    runOverrides: Record<string, unknown>;
+    sweepLabel?: string;
+    seedUpdates?: Array<{ nodeId: string; inputKey: string; value: number }>;
+  }> = [];
   if (sweep && sweep.paramId && Array.isArray(sweep.values) && sweep.values.length > 0) {
     for (const val of sweep.values.slice(0, 12)) {
       runs.push({
@@ -1138,45 +1237,42 @@ app.post('/api/execute', async (req, res) => {
     }
   } else {
     const count = Math.max(1, Math.min(8, Number(batchCount) || 1));
-    const seedParam = schema.groups.sampling.find((p) => p.controlType === 'seed');
+    const seedParams = schema.groups.sampling.filter((p) => p.controlType === 'seed');
     const policy = activeWorkflow.seedPolicy || 'randomize';
-    const baseSeed = Number(seedParam?.value ?? 0);
 
     for (let i = 0; i < count; i++) {
       const nextOverrides: Record<string, unknown> = { ...(overrides || {}) };
-      const hasExplicitSeed =
-        seedParam &&
-        (Object.prototype.hasOwnProperty.call(nextOverrides, seedParam.id) ||
-          Object.prototype.hasOwnProperty.call(nextOverrides, 'seed'));
+      const seedUpdates: Array<{ nodeId: string; inputKey: string; value: number }> = [];
 
-      if (seedParam && !hasExplicitSeed) {
-        if (policy === 'randomize' && (i > 0 || triggeredBy === 'user')) {
+      for (const seedParam of seedParams) {
+        const hasExplicitSeed =
+          Object.prototype.hasOwnProperty.call(nextOverrides, seedParam.id) ||
+          Object.prototype.hasOwnProperty.call(nextOverrides, 'seed') ||
+          Object.prototype.hasOwnProperty.call(nextOverrides, 'noise_seed');
+        if (hasExplicitSeed) continue;
+
+        const baseSeed = Number(seedParam.value ?? 0);
+        if (policy === 'randomize') {
           const rnd = Math.floor(Math.random() * 9999999999);
           nextOverrides[seedParam.id] = rnd;
-          // Also persist latest seed back to workflow for transparency when single run
-          if (i === 0 && count === 1 && activeWorkflow.prompt[seedParam.nodeId]?.inputs) {
-            activeWorkflow.prompt[seedParam.nodeId].inputs[seedParam.inputKey] = rnd;
-            store.upsertWorkflow(activeWorkflow);
-          }
+          seedUpdates.push({ nodeId: seedParam.nodeId, inputKey: seedParam.inputKey, value: rnd });
         } else if (policy === 'increment') {
           const nextSeed = baseSeed + i + 1;
           nextOverrides[seedParam.id] = nextSeed;
-          if (i === count - 1 && activeWorkflow.prompt[seedParam.nodeId]?.inputs) {
-            activeWorkflow.prompt[seedParam.nodeId].inputs[seedParam.inputKey] = nextSeed;
-            store.upsertWorkflow(activeWorkflow);
-          }
+          seedUpdates.push({ nodeId: seedParam.nodeId, inputKey: seedParam.inputKey, value: nextSeed });
         }
-        // If policy === 'fixed', keep exact baseSeed unchanged!
       }
       runs.push({
         runOverrides: nextOverrides,
         sweepLabel: count > 1 ? `Batch ${i + 1}/${count}` : undefined,
+        seedUpdates: seedUpdates.length > 0 ? seedUpdates : undefined,
       });
     }
   }
 
   const createdJobs: ExecutionJob[] = [];
   let lastError: string | null = null;
+  let workflowSeedMutated = false;
 
   for (const run of runs) {
     const basePrompt =
@@ -1206,6 +1302,8 @@ app.post('/api/execute', async (req, res) => {
       startedAt: Date.now(),
       sweepLabel: run.sweepLabel,
       promptSnapshot: finalPrompt,
+      basePromptSnapshot: stripInjectedLoraStack(basePrompt),
+      loraStackSnapshot: activeWorkflow.loraStack ? JSON.parse(JSON.stringify(activeWorkflow.loraStack)) : undefined,
       paramsSummary,
       outputs: [],
     };
@@ -1220,6 +1318,15 @@ app.post('/api/execute', async (req, res) => {
       job.progress = 10;
       store.updateJob(job.id, job);
       broadcast('job:updated', job);
+      // Persist seed progression ONLY after ComfyUI accepts the submission
+      if (run.seedUpdates) {
+        for (const su of run.seedUpdates) {
+          if (activeWorkflow.prompt[su.nodeId]?.inputs) {
+            activeWorkflow.prompt[su.nodeId].inputs[su.inputKey] = su.value;
+            workflowSeedMutated = true;
+          }
+        }
+      }
       void pollComfyJobCompletion(activeInstance, job);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
@@ -1258,6 +1365,13 @@ app.post('/api/execute', async (req, res) => {
       broadcast('job:updated', job);
       break;
     }
+  }
+
+  if (workflowSeedMutated) {
+    activeWorkflow.updatedAt = Date.now();
+    store.upsertWorkflow(activeWorkflow);
+    const updatedCompiled = compileWithLocalModels(activeWorkflow, objectInfo);
+    broadcast('workflow:updated', { workflow: activeWorkflow, compiled: updatedCompiled });
   }
 
   if (lastError) {
@@ -1304,15 +1418,38 @@ app.post('/api/jobs/:id/reuse', (req, res) => {
     res.status(404).json({ error: 'Job snapshot not found' });
     return;
   }
-  const wf =
-    store.getState().workflows.find((w) => w.id === job.workflowId) ?? store.getActiveWorkflow();
-  wf.prompt = JSON.parse(JSON.stringify(job.promptSnapshot));
-  wf.updatedAt = Date.now();
+  const cleanPrompt = stripInjectedLoraStack(job.basePromptSnapshot ?? job.promptSnapshot);
+  const existingWf = store.getState().workflows.find((w) => w.id === job.workflowId);
+  let wf: WorkflowRecord;
+  if (existingWf) {
+    wf = existingWf;
+    wf.prompt = JSON.parse(JSON.stringify(cleanPrompt));
+    if (job.loraStackSnapshot !== undefined) {
+      wf.loraStack = JSON.parse(JSON.stringify(job.loraStackSnapshot));
+    }
+    wf.updatedAt = Date.now();
+  } else {
+    // Original workflow was deleted — create a restored copy instead of overwriting an unrelated active workflow!
+    wf = {
+      id: `wf-restored-${crypto.randomUUID().slice(0, 6)}`,
+      name: `${job.workflowName || '历史任务'} (恢复)`,
+      description: '从历史任务快照恢复的工作流副本',
+      tags: ['Restored'],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      prompt: JSON.parse(JSON.stringify(cleanPrompt)),
+      pinnedParamIds: [],
+      loraStack: job.loraStackSnapshot ? JSON.parse(JSON.stringify(job.loraStackSnapshot)) : undefined,
+      sourceFormat: 'api',
+    };
+  }
   store.upsertWorkflow(wf);
   store.setActiveWorkflow(wf.id);
-  const compiled = compileWorkflowToSchema(wf, store.getObjectInfo(store.getActiveInstance().id));
-  broadcast('workflow:activated', { workflow: wf, compiled });
-  res.json({ workflow: wf, compiled });
+  const objectInfo = store.getObjectInfo(store.getActiveInstance().id);
+  const compiled = compileWithLocalModels(wf, objectInfo);
+  const missingNodes = detectMissingNodes(wf.prompt, objectInfo);
+  broadcast('workflow:activated', { workflow: wf, compiled, missingNodes });
+  res.json({ workflow: wf, compiled, missingNodes });
 });
 
 async function pollComfyJobCompletion(instance: ComfyInstance, job: ExecutionJob) {
@@ -1320,13 +1457,47 @@ async function pollComfyJobCompletion(instance: ComfyInstance, job: ExecutionJob
   const maxPolls = 180; // up to 6 min
   for (let i = 0; i < maxPolls; i++) {
     await new Promise((r) => setTimeout(r, 2000));
+    // Respect terminal states already set by WS execution_error / execution_interrupted / clear
+    if (job.status === 'completed' || job.status === 'failed' || job.status === 'interrupted') {
+      return;
+    }
     const history = await fetchComfyHistory(instance, job.promptId);
     const entry = history?.[job.promptId] as Record<string, unknown> | undefined;
     if (!entry) {
-      job.progress = Math.min(90, job.progress + 5);
+      continue;
+    }
+
+    // Check ComfyUI history status before marking completed!
+    const statusObj = entry.status as { status_str?: string; completed?: boolean; messages?: unknown[] } | undefined;
+    const isErrorStatus = statusObj?.status_str === 'error';
+    const messages = Array.isArray(statusObj?.messages) ? statusObj.messages : [];
+    const hasInterruptedMsg = messages.some(
+      (m) => Array.isArray(m) && String(m[0]) === 'execution_interrupted',
+    );
+    if (hasInterruptedMsg) {
+      job.status = 'interrupted';
+      job.error = job.error || '任务已中断';
+      job.finishedAt = Date.now();
+      job.durationMs = job.finishedAt - job.startedAt;
       store.updateJob(job.id, job);
       broadcast('job:updated', job);
-      continue;
+      return;
+    }
+    if (isErrorStatus || statusObj?.completed === false) {
+      const errMsgTuple = messages.find((m) => Array.isArray(m) && String(m[0]) === 'execution_error') as
+        | [string, Record<string, unknown>]
+        | undefined;
+      job.status = 'failed';
+      job.error =
+        job.error ||
+        (typeof errMsgTuple?.[1]?.exception_message === 'string'
+          ? errMsgTuple[1].exception_message
+          : 'ComfyUI 执行失败');
+      job.finishedAt = Date.now();
+      job.durationMs = job.finishedAt - job.startedAt;
+      store.updateJob(job.id, job);
+      broadcast('job:updated', job);
+      return;
     }
 
     const outputsObj = (entry.outputs || {}) as Record<string, Record<string, unknown>>;
@@ -1334,20 +1505,24 @@ async function pollComfyJobCompletion(instance: ComfyInstance, job: ExecutionJob
     for (const nodeOut of Object.values(outputsObj)) {
       const images = Array.isArray(nodeOut.images) ? nodeOut.images : [];
       const gifs = Array.isArray(nodeOut.gifs) ? nodeOut.gifs : [];
-      for (const item of [...images, ...gifs] as Array<Record<string, string>>) {
+      const videos = Array.isArray(nodeOut.videos) ? nodeOut.videos : [];
+      const audio = Array.isArray(nodeOut.audio) ? nodeOut.audio : [];
+      for (const item of [...images, ...gifs, ...videos, ...audio] as Array<Record<string, string>>) {
+        const fname = item.filename || '';
         const qs = new URLSearchParams({
-          filename: item.filename || '',
+          filename: fname,
           subfolder: item.subfolder || '',
           type: item.type || 'output',
           instanceId: instance.id,
         });
-        const isVideo = /\.(mp4|webm|gif)$/i.test(item.filename || '');
+        const isVideo = /\.(mp4|webm|gif|mov|mkv)$/i.test(fname);
+        const isAudio = /\.(wav|mp3|flac|ogg|m4a)$/i.test(fname);
         outputs.push({
-          filename: item.filename,
+          filename: fname,
           subfolder: item.subfolder || '',
           type: item.type || 'output',
           url: `/api/media/view?${qs.toString()}`,
-          mediaType: isVideo ? 'video' : 'image',
+          mediaType: isVideo ? 'video' : isAudio ? 'audio' : 'image',
         });
       }
     }
@@ -1361,20 +1536,73 @@ async function pollComfyJobCompletion(instance: ComfyInstance, job: ExecutionJob
     broadcast('job:updated', job);
     return;
   }
+
+  // Timeout reached without completion — avoid leaving Studio permanently locked in `running`
+  if (job.status === 'running' || job.status === 'queued') {
+    job.status = 'failed';
+    job.error = '等待 ComfyUI 渲染结果超时（超过 6 分钟），请检查 ComfyUI 控制台或重试。';
+    job.finishedAt = Date.now();
+    job.durationMs = job.finishedAt - job.startedAt;
+    store.updateJob(job.id, job);
+    broadcast('job:updated', job);
+  }
 }
 
-app.post('/api/execute/interrupt', async (_req, res) => {
-  const ok = await interruptComfy(store.getActiveInstance());
-  res.json({ ok });
+app.post('/api/execute/interrupt', async (req, res) => {
+  const { instanceId } = (req.body || {}) as { instanceId?: string };
+  const runningJob = store.getState().jobs.find((j) => j.status === 'running');
+  const targetInst =
+    (instanceId ? store.getState().instances.find((i) => i.id === instanceId) : undefined) ??
+    (runningJob ? store.getState().instances.find((i) => i.id === runningJob.instanceId) : undefined) ??
+    store.getActiveInstance();
+  const ok = await interruptComfy(targetInst);
+  if (ok) {
+    for (const j of store.getState().jobs) {
+      if (j.instanceId === targetInst.id && j.status === 'running') {
+        j.status = 'interrupted';
+        j.error = '已手动中断执行';
+        j.finishedAt = Date.now();
+        j.durationMs = j.finishedAt - j.startedAt;
+        store.updateJob(j.id, j);
+        broadcast('job:updated', j);
+      }
+    }
+  }
+  res.json({ ok, instanceId: targetInst.id });
 });
 
-app.post('/api/execute/clear', async (_req, res) => {
-  const ok = await clearComfyQueue(store.getActiveInstance());
-  res.json({ ok });
+app.post('/api/execute/clear', async (req, res) => {
+  const { instanceId } = (req.body || {}) as { instanceId?: string };
+  const targetInst =
+    (instanceId ? store.getState().instances.find((i) => i.id === instanceId) : undefined) ??
+    store.getActiveInstance();
+  const ok = await clearComfyQueue(targetInst);
+  if (ok) {
+    for (const j of store.getState().jobs) {
+      if (j.instanceId === targetInst.id && (j.status === 'queued' || j.status === 'running')) {
+        j.status = 'interrupted';
+        j.error = '队列已清空';
+        j.finishedAt = Date.now();
+        j.durationMs = j.finishedAt - j.startedAt;
+        store.updateJob(j.id, j);
+        broadcast('job:updated', j);
+      }
+    }
+  }
+  res.json({ ok, instanceId: targetInst.id });
 });
 
 app.get('/api/jobs', (_req, res) => {
   res.json({ jobs: store.getState().jobs });
+});
+
+app.get('/api/jobs/:id', (req, res) => {
+  const job = store.getState().jobs.find((j) => j.id === req.params.id);
+  if (!job) {
+    res.status(404).json({ error: 'Job not found' });
+    return;
+  }
+  res.json(job);
 });
 
 // ---- Media Proxy & Upload ----
@@ -1384,11 +1612,12 @@ app.post('/api/media/upload', upload.single('file'), async (req, res) => {
     return;
   }
   const active = store.getActiveInstance();
+  const safeName = Buffer.from(req.file.originalname, 'latin1').toString('utf8');
   try {
     const uploaded = await uploadImageToComfy(
       active,
       req.file.buffer,
-      req.file.originalname,
+      safeName,
       req.file.mimetype
     );
     res.json(uploaded);
@@ -1398,8 +1627,14 @@ app.post('/api/media/upload', upload.single('file'), async (req, res) => {
 });
 
 app.get('/api/media/view', async (req, res) => {
-  const instanceId = String(req.query.instanceId || store.getActiveInstance().id);
-  const inst = store.getState().instances.find((i) => i.id === instanceId) ?? store.getActiveInstance();
+  const requestedId = typeof req.query.instanceId === 'string' && req.query.instanceId.trim() ? req.query.instanceId.trim() : undefined;
+  const inst = requestedId
+    ? store.getState().instances.find((i) => i.id === requestedId)
+    : store.getActiveInstance();
+  if (!inst) {
+    res.status(404).json({ error: '原生成实例已被删除，无法拉取该历史作品。' });
+    return;
+  }
   const qs = new URLSearchParams({
     filename: String(req.query.filename || ''),
     subfolder: String(req.query.subfolder || ''),
@@ -1936,3 +2171,20 @@ if (fs.existsSync(webDistDir)) {
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`✦ Langbai ComfyUI Workbench Server listening on http://127.0.0.1:${PORT}`);
 });
+
+const shutdownGracefully = () => {
+  try {
+    kernelManager.stopLocalComfy();
+  } catch {
+    // ignore
+  }
+  try {
+    comfyWsBridge.disconnect();
+  } catch {
+    // ignore
+  }
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 1500).unref();
+};
+process.on('SIGTERM', shutdownGracefully);
+process.on('SIGINT', shutdownGracefully);

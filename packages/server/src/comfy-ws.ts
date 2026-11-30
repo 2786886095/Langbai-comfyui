@@ -8,11 +8,15 @@ export interface ComfyLiveProgressEvent {
   maxSteps?: number;
   previewDataUrl?: string;
   error?: string;
+  interrupted?: boolean;
 }
 
 class ComfyWsBridge {
   private ws: WebSocket | null = null;
   private connectedInstanceId: string | null = null;
+  private lastInstance: ComfyInstance | null = null;
+  private lastClientId: string | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private onProgress: (ev: ComfyLiveProgressEvent) => void = () => {};
 
   setListener(fn: (ev: ComfyLiveProgressEvent) => void): void {
@@ -20,10 +24,16 @@ class ComfyWsBridge {
   }
 
   connect(instance: ComfyInstance, clientId: string): void {
-    if (this.connectedInstanceId === instance.id && this.ws?.readyState === WebSocket.OPEN) {
+    if (
+      this.connectedInstanceId === instance.id &&
+      this.ws &&
+      (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
+    ) {
       return;
     }
     this.disconnect();
+    this.lastInstance = instance;
+    this.lastClientId = clientId;
 
     try {
       const wsBase = instance.url
@@ -75,6 +85,11 @@ class ComfyWsBridge {
               promptId: typeof data.prompt_id === 'string' ? data.prompt_id : undefined,
               error: typeof data.exception_message === 'string' ? data.exception_message : 'Execution error',
             });
+          } else if (msg.type === 'execution_interrupted') {
+            this.onProgress({
+              promptId: typeof data.prompt_id === 'string' ? data.prompt_id : undefined,
+              interrupted: true,
+            });
           }
         } catch {
           // ignore non-JSON frames
@@ -82,13 +97,24 @@ class ComfyWsBridge {
       });
 
       socket.on('error', () => {
-        // silent reconnect on next probe
+        // silent reconnect on close
       });
 
       socket.on('close', () => {
         if (this.ws === socket) {
           this.ws = null;
           this.connectedInstanceId = null;
+          if (this.lastInstance && this.lastClientId) {
+            const inst = this.lastInstance;
+            const cid = this.lastClientId;
+            if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = setTimeout(() => {
+              this.reconnectTimer = null;
+              if (this.lastInstance?.id === inst.id) {
+                this.connect(inst, cid);
+              }
+            }, 3000);
+          }
         }
       });
     } catch {
@@ -98,6 +124,12 @@ class ComfyWsBridge {
   }
 
   disconnect(): void {
+    this.lastInstance = null;
+    this.lastClientId = null;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.ws) {
       try {
         this.ws.close();

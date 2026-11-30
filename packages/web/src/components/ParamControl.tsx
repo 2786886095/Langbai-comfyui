@@ -98,8 +98,12 @@ export const ParamControl: React.FC<ParamControlProps> = ({
     try {
       const uploaded = await api.uploadMedia(file);
       onChange(param.id, uploaded.name);
-    } catch {
-      onChange(param.id, file.name);
+    } catch (err) {
+      window.dispatchEvent(
+        new CustomEvent('langbai:toast', {
+          detail: `上传图片到 ComfyUI 失败：${err instanceof Error ? err.message : '请确认实例在线'}`,
+        }),
+      );
     } finally {
       setUploading(false);
     }
@@ -217,9 +221,10 @@ export const ParamControl: React.FC<ParamControlProps> = ({
         <div className="flex items-center gap-1.5">
           <input
             type="number"
+            disabled={seedLocked}
             value={Number(param.value ?? 0)}
             onChange={(e) => onChange(param.id, Number(e.target.value))}
-            className="flex-1 rounded-md border border-zinc-300 dark:border-obsidian-700 bg-zinc-50 dark:bg-obsidian-850 px-3 py-1.5 font-mono text-xs text-zinc-900 dark:text-[#F3F4F6] focus:border-blue-500 focus:outline-none"
+            className="flex-1 rounded-md border border-zinc-300 dark:border-obsidian-700 bg-zinc-50 dark:bg-obsidian-850 px-3 py-1.5 font-mono text-xs text-zinc-900 dark:text-[#F3F4F6] focus:border-blue-500 focus:outline-none disabled:opacity-60"
           />
           <button
             type="button"
@@ -229,15 +234,16 @@ export const ParamControl: React.FC<ParamControlProps> = ({
                 ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-400'
                 : 'btn-secondary'
             }`}
-            title={seedLocked ? '已锁定种子' : '点击锁定种子'}
+            title={seedLocked ? '已锁定种子输入框' : '点击锁定种子输入框'}
           >
             {seedLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
           </button>
           <motion.button
             whileTap={{ scale: 0.94 }}
             type="button"
+            disabled={seedLocked}
             onClick={() => onChange(param.id, Math.floor(Math.random() * 9999999999))}
-            className="btn-secondary rounded-md px-2.5 py-1.5 text-xs inline-flex items-center gap-1"
+            className="btn-secondary rounded-md px-2.5 py-1.5 text-xs inline-flex items-center gap-1 disabled:opacity-50"
             title="生成新随机种子"
           >
             <Dices className="w-3.5 h-3.5" />

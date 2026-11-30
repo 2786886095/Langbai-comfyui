@@ -159,18 +159,25 @@ export const MaskEditorModal: React.FC<MaskEditorModalProps> = ({
     };
   }, [open]);
 
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
   const handleLoadImage = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setUploadError(null);
     const objectUrl = URL.createObjectURL(file);
     const img = new Image();
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      setUploadError('无法读取该图片文件，请更换有效的 PNG/JPG/WebP 图像。');
+    };
     img.onload = () => {
       URL.revokeObjectURL(objectUrl);
-      const maxW = 720;
-      const maxH = 520;
-      const scale = Math.min(maxW / img.width, maxH / img.height, 1);
-      const w = Math.max(64, Math.round((img.width * scale) / 8) * 8);
-      const h = Math.max(64, Math.round((img.height * scale) / 8) * 8);
+      // Preserve natural resolution (capped at 4096px) for export; CSS scales preview without quality loss!
+      const maxDim = 4096;
+      const scale = Math.min(maxDim / img.width, maxDim / img.height, 1);
+      const w = Math.max(64, Math.round(img.width * scale));
+      const h = Math.max(64, Math.round(img.height * scale));
       const bg = bgCanvasRef.current;
       const mask = canvasRef.current;
       if (!bg || !mask) return;
@@ -253,13 +260,16 @@ export const MaskEditorModal: React.FC<MaskEditorModalProps> = ({
       const blob = await new Promise<Blob | null>((resolve) => out.toBlob(resolve, 'image/png'));
       if (!blob) throw new Error('Failed to encode PNG');
       const file = new File([blob], `inpaint_mask_${Date.now()}.png`, { type: 'image/png' });
+      setUploadError(null);
       try {
         const uploaded = await api.uploadMedia(file);
         onSaveUploaded(uploaded.name);
-      } catch {
-        onSaveUploaded(file.name);
+        onClose();
+      } catch (err) {
+        setUploadError(
+          `上传蒙版到 ComfyUI 失败（${err instanceof Error ? err.message : '请确认实例在线'}），已保留当前绘制，请重试。`,
+        );
       }
-      onClose();
     } finally {
       setSaving(false);
     }
@@ -278,6 +288,8 @@ export const MaskEditorModal: React.FC<MaskEditorModalProps> = ({
           className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <motion.div
+            role="dialog"
+            aria-modal="true"
             initial={{ opacity: 0, scale: 0.96, y: 10 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 10 }}
@@ -384,10 +396,16 @@ export const MaskEditorModal: React.FC<MaskEditorModalProps> = ({
               </div>
             </div>
 
+            {uploadError && (
+              <div className="px-4 py-2 bg-rose-500/10 border-b border-rose-500/30 text-xs text-rose-500">
+                {uploadError}
+              </div>
+            )}
+
             {/* Canvas Stage */}
-            <div className="flex-1 overflow-auto p-4 flex items-center justify-center bg-canvas select-none">
-              <div className="relative inline-block shadow-xl rounded-lg overflow-hidden border border-border-subtle">
-                <canvas ref={bgCanvasRef} className="block max-w-full h-auto" />
+            <div className="flex-1 overflow-auto p-4 flex bg-canvas select-none">
+              <div className="relative m-auto inline-block shadow-xl rounded-lg overflow-hidden border border-border-subtle">
+                <canvas ref={bgCanvasRef} className="block max-w-[720px] max-h-[520px] w-auto h-auto" />
                 <canvas
                   ref={canvasRef}
                   onPointerDown={(e) => {

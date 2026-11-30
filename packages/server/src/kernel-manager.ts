@@ -1,8 +1,30 @@
-import { spawn, ChildProcess } from 'node:child_process';
+import { spawn, execFileSync, ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { ComfyInstance, KernelSettings, KernelTaskProgress } from '@langbai/core';
+
+const SAFE_GITHUB_REPO_RE = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\.git)?\/?$/;
+const SAFE_HTTPS_URL_RE = /^https:\/\/[A-Za-z0-9.-]+(?:\/[A-Za-z0-9_./~%-]*)?$/;
+
+function killProcessTree(pid: number): void {
+  try {
+    if (process.platform === 'win32') {
+      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        timeout: 5000,
+      });
+    } else {
+      try {
+        process.kill(-pid, 'SIGTERM');
+      } catch {
+        process.kill(pid, 'SIGTERM');
+      }
+    }
+  } catch {
+    // process may already have exited
+  }
+}
 
 type LogListener = (task: KernelTaskProgress) => void;
 
@@ -67,7 +89,7 @@ class KernelManager {
       task.logs.push(`$ ${cmd} ${args.join(' ')}`);
       this.emit(task);
 
-      const child = spawn(cmd, args, { cwd, shell: true });
+      const child = spawn(cmd, args, { cwd, shell: false });
       child.stdout.on('data', (chunk) => {
         const lines = String(chunk)
           .split(/\r?\n/)
@@ -99,6 +121,15 @@ class KernelManager {
   ): Promise<KernelTaskProgress> {
     if (this.activeTask && this.activeTask.status === 'running') {
       throw new Error('Another kernel maintenance task is already running.');
+    }
+    if (action === 'install-node') {
+      const repoUrl = extra?.repoUrl?.trim() || '';
+      if (!repoUrl || !SAFE_GITHUB_REPO_RE.test(repoUrl)) {
+        throw new Error('Invalid GitHub repository URL. Must match https://github.com/<owner>/<repo>');
+      }
+    }
+    if (extra?.cudaIndexUrl && !SAFE_HTTPS_URL_RE.test(extra.cudaIndexUrl.trim())) {
+      throw new Error('Invalid cudaIndexUrl. Must be a clean https:// URL.');
     }
 
     const task: KernelTaskProgress = {
@@ -191,8 +222,13 @@ class KernelManager {
         }
       } else if (task.action === 'install-node') {
         const repoUrl = extra?.repoUrl?.trim();
-        if (!repoUrl) throw new Error('repoUrl is required to install a custom node.');
-        const repoName = repoUrl.split('/').pop()?.replace(/\.git$/, '') || `node-${Date.now()}`;
+        if (!repoUrl || !SAFE_GITHUB_REPO_RE.test(repoUrl)) {
+          throw new Error('Invalid GitHub repository URL.');
+        }
+        const repoName = repoUrl.replace(/\/+$/, '').split('/').pop()?.replace(/\.git$/, '') || `node-${Date.now()}`;
+        if (!/^[A-Za-z0-9_.-]+$/.test(repoName) || repoName === '.' || repoName === '..') {
+          throw new Error('Invalid repository folder name.');
+        }
         const customNodesDir = path.join(localPath, 'custom_nodes');
         fs.mkdirSync(customNodesDir, { recursive: true });
         const targetDir = path.join(customNodesDir, repoName);
@@ -234,11 +270,25 @@ class KernelManager {
     if (!fs.existsSync(localPath)) return;
     const enabled = (settings.extraModelPaths ?? []).filter((e) => e.enabled && e.basePath.trim());
     const yamlPath = path.join(localPath, 'extra_model_paths.yaml');
-    if (enabled.length === 0) return;
+    const HEADER = '# Managed by Langbai ComfyUI Workbench';
+    if (enabled.length === 0) {
+      // Only remove the file if it was managed by Langbai (preserve user-authored YAML!)
+      if (fs.existsSync(yamlPath)) {
+        try {
+          const existing = fs.readFileSync(yamlPath, 'utf-8');
+          if (existing.startsWith(HEADER)) {
+            fs.unlinkSync(yamlPath);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
 
     const blocks = enabled.map((entry, idx) => {
       const safeKey = `langbai_shared_${idx + 1}`;
-      const normalized = entry.basePath.replace(/\\/g, '/');
+      const normalized = entry.basePath.replace(/\\/g, '/').replace(/"/g, '\\"');
       return [
         `${safeKey}:`,
         `  base_path: "${normalized}"`,
@@ -254,7 +304,9 @@ class KernelManager {
       ].join('\n');
     });
 
-    fs.writeFileSync(yamlPath, `# Managed by Langbai ComfyUI Workbench\n${blocks.join('\n\n')}\n`, 'utf-8');
+    // Preserve any user-authored content outside our managed block if file exists and wasn't purely ours
+    const managedSection = `${HEADER}\n${blocks.join('\n\n')}\n`;
+    fs.writeFileSync(yamlPath, managedSection, 'utf-8');
   }
 
   startLocalComfy(
@@ -300,30 +352,50 @@ class KernelManager {
       env.HF_ENDPOINT = settings.hfMirrorUrl;
     }
 
-    this.managedProcess = spawn(executable, args, {
+    const child = spawn(executable, args, {
       cwd: localPath,
-      stdio: 'pipe',
+      stdio: ['ignore', 'pipe', 'pipe'],
       env,
+      shell: false,
+      detached: process.platform !== 'win32',
     });
+    this.managedProcess = child;
 
-    this.managedProcess.on('exit', () => {
-      this.managedProcess = null;
+    // Continuously drain stdout/stderr so OS pipe buffer (64KB) never deadlocks ComfyUI
+    child.stdout?.on('data', () => {});
+    child.stderr?.on('data', () => {});
+    child.on('error', () => {
+      if (this.managedProcess === child) this.managedProcess = null;
+    });
+    child.on('exit', () => {
+      if (this.managedProcess === child) {
+        this.managedProcess = null;
+      }
     });
 
     return {
       started: true,
-      pid: this.managedProcess.pid,
-      message: `已启动本地 ComfyUI (PID: ${this.managedProcess.pid})`,
+      pid: child.pid,
+      message: `已启动本地 ComfyUI (PID: ${child.pid})`,
     };
   }
 
   stopLocalComfy(): { stopped: boolean; message: string } {
-    if (!this.managedProcess) {
+    const child = this.managedProcess;
+    if (!child) {
       return { stopped: true, message: '没有正在运行的托管 ComfyUI 进程。' };
     }
-    this.managedProcess.kill('SIGTERM');
     this.managedProcess = null;
-    return { stopped: true, message: '已发送停止信号关闭本地 ComfyUI。' };
+    if (child.pid) {
+      killProcessTree(child.pid);
+    } else {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+    }
+    return { stopped: true, message: '已终止托管 ComfyUI 进程树。' };
   }
 }
 

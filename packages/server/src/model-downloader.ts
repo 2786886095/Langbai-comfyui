@@ -6,10 +6,28 @@ import type { ColabDownloadTask, KernelSettings } from '@langbai/core';
 
 type DownloadListener = (tasks: ColabDownloadTask[]) => void;
 
+const ALLOWED_MODEL_DIRS = new Set([
+  'checkpoints',
+  'diffusion_models',
+  'unet',
+  'loras',
+  'vae',
+  'clip',
+  'text_encoders',
+  'controlnet',
+  'upscale_models',
+  'embeddings',
+  'clip_vision',
+  'ipadapter',
+  'style_models',
+  'ultralytics',
+]);
+
 class LocalModelDownloader {
   private tasks: ColabDownloadTask[] = [];
   private listeners = new Set<DownloadListener>();
   private controllers = new Map<string, AbortController>();
+  private activeTargets = new Set<string>();
 
   subscribe(fn: DownloadListener): () => void {
     this.listeners.add(fn);
@@ -57,16 +75,43 @@ class LocalModelDownloader {
     filename?: string,
     settings?: KernelSettings
   ): Promise<ColabDownloadTask> {
-    const resolvedName =
+    const cleanDir = (targetDir || 'checkpoints').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!ALLOWED_MODEL_DIRS.has(cleanDir)) {
+      throw new Error(`不允许的模型目标目录: ${cleanDir}`);
+    }
+    const rawName =
       filename?.trim() ||
       rawUrl.split('/').pop()?.split('?')[0] ||
       `model_${Date.now()}.safetensors`;
+    const resolvedName = path.basename(rawName.replace(/\\/g, '/'));
+    if (!resolvedName || resolvedName === '.' || resolvedName === '..' || resolvedName.includes('..')) {
+      throw new Error(`非法模型文件名: ${rawName}`);
+    }
     const downloadUrl = this.rewriteUrlForMirror(rawUrl.trim(), settings);
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(downloadUrl);
+    } catch {
+      throw new Error('无效的下载链接 URL');
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      throw new Error('仅支持 http/https 下载链接');
+    }
+
+    const rootResolved = path.resolve(modelsRoot);
+    const destDir = path.resolve(rootResolved, cleanDir);
+    const destPath = path.resolve(destDir, resolvedName);
+    if (!destPath.startsWith(rootResolved + path.sep)) {
+      throw new Error('目标路径越界，已拒绝下载');
+    }
+    if (this.activeTargets.has(destPath)) {
+      throw new Error(`该模型文件正在下载中: ${resolvedName}`);
+    }
 
     const task: ColabDownloadTask = {
       id: `local-dl-${crypto.randomUUID().slice(0, 8)}`,
       filename: resolvedName,
-      targetDir: targetDir || 'checkpoints',
+      targetDir: cleanDir,
       url: downloadUrl,
       progress: 0,
       downloadedBytes: 0,
@@ -80,17 +125,16 @@ class LocalModelDownloader {
     if (this.tasks.length > 30) this.tasks = this.tasks.slice(0, 30);
     this.emit();
 
-    void this.runDownload(task, modelsRoot);
+    void this.runDownload(task, destDir, destPath);
     return task;
   }
 
-  private async runDownload(task: ColabDownloadTask, modelsRoot: string): Promise<void> {
-    const destDir = path.join(modelsRoot, task.targetDir);
+  private async runDownload(task: ColabDownloadTask, destDir: string, destPath: string): Promise<void> {
     fs.mkdirSync(destDir, { recursive: true });
-    const destPath = path.join(destDir, task.filename);
-    const tempPath = `${destPath}.part`;
+    const tempPath = `${destPath}.${task.id}.part`;
     const controller = new AbortController();
     this.controllers.set(task.id, controller);
+    this.activeTargets.add(destPath);
 
     try {
       task.status = 'downloading';
@@ -146,6 +190,7 @@ class LocalModelDownloader {
       });
 
       this.controllers.delete(task.id);
+      this.activeTargets.delete(destPath);
       fs.renameSync(tempPath, destPath);
       task.downloadedBytes = downloaded;
       task.totalBytes = task.totalBytes || downloaded;
@@ -156,6 +201,7 @@ class LocalModelDownloader {
       this.emit();
     } catch (err) {
       this.controllers.delete(task.id);
+      this.activeTargets.delete(destPath);
       try {
         if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
       } catch {

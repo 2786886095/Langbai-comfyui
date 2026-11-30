@@ -195,18 +195,25 @@ export const StudioView: React.FC<StudioViewProps> = ({
     return () => window.removeEventListener('langbai:config-updated', onUpdated);
   }, []);
 
-  // B4: Automatic comparison when a new image completes
+  // B4: Automatic comparison when a genuinely new image completes (ignore deletions)
+  const prevCompletedCountRef = useRef<number>(0);
   useEffect(() => {
     const withOutputs = jobs.filter((j) => j.status === 'completed' && j.outputs.length > 0);
     const newest = withOutputs[0]?.id ?? null;
     if (newest && newest !== lastCompletedIdRef.current) {
-      if (lastCompletedIdRef.current && autoCompare && withOutputs.length >= 2) {
+      if (
+        lastCompletedIdRef.current &&
+        autoCompare &&
+        withOutputs.length >= 2 &&
+        withOutputs.length >= prevCompletedCountRef.current
+      ) {
         setSelectedJobId(newest);
         setCompareBId(withOutputs[1].id);
         setCompareMode(true);
       }
       lastCompletedIdRef.current = newest;
     }
+    prevCompletedCountRef.current = withOutputs.length;
   }, [jobs, autoCompare]);
 
   // Resizable right gallery width (persisted!)
@@ -245,17 +252,24 @@ export const StudioView: React.FC<StudioViewProps> = ({
     }
   };
 
-  // Global Ctrl+Enter shortcut to run the active workflow immediately
+  // Global Ctrl+Enter shortcut to run the active workflow immediately (blocked while any modal/overlay is open)
+  const submittingRunRef = useRef(false);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !isRunning) {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !isRunning && !submittingRunRef.current) {
+        if (sweepOpen || document.querySelector('[role="dialog"]')) return;
         e.preventDefault();
-        onRun(batchCount);
+        submittingRunRef.current = true;
+        Promise.resolve(onRun(batchCount)).finally(() => {
+          window.setTimeout(() => {
+            submittingRunRef.current = false;
+          }, 400);
+        });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isRunning, batchCount, onRun]);
+  }, [isRunning, batchCount, onRun, sweepOpen]);
 
   // Resizable left inspector width (persisted!)
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {

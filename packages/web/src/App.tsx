@@ -165,18 +165,32 @@ export default function App() {
     localStorage.setItem('langbai-theme', darkMode ? 'dark' : 'light');
   }, [darkMode]);
 
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const pendingOverridesRef = useRef<{ workflowId: string; overrides: Record<string, unknown> } | null>(null);
+
   const loadState = useCallback(async () => {
     try {
       const data = await api.getState();
       setSnapshot(data);
+      setLoadError(null);
     } catch (err) {
       console.error('Failed to load workbench state:', err);
+      setLoadError(err instanceof Error ? err.message : '无法连接到本地工作台服务');
     }
   }, []);
 
   useEffect(() => {
     void loadState();
   }, [loadState]);
+
+  // Auto-retry initial state load if backend is still booting
+  useEffect(() => {
+    if (snapshot) return;
+    const timer = window.setInterval(() => {
+      void loadState();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [snapshot, loadState]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -269,24 +283,13 @@ export default function App() {
                 translateApi?: { provider?: string; baseUrl?: string; apiKey?: string; model?: string };
               };
             };
-            const ui = p.appConfig?.ui;
-            if (ui) {
-              if (ui.theme) setDarkMode(ui.theme === 'dark');
-              if (ui.fontScale) setFontScale(ui.fontScale);
-              if (ui.fontWeight) setFontWeight(ui.fontWeight);
-              if (ui.fontFamily) setFontFamily(ui.fontFamily);
-              if (ui.density) setDensity(ui.density);
-              if (ui.animationsEnabled !== undefined) setAnimationsEnabled(ui.animationsEnabled);
-            }
-            if (p.appConfig?.sound?.enabled !== undefined) {
-              setSoundEnabled(p.appConfig.sound.enabled);
-            }
+            // Only sync non-empty backend translateApi keys so saving network/resolution presets never wipes local API keys
             if (p.appConfig?.translateApi) {
               const t = p.appConfig.translateApi;
               if (t.provider) localStorage.setItem('langbai.translate.provider', t.provider);
-              if (t.baseUrl !== undefined) localStorage.setItem('langbai.translate.baseUrl', t.baseUrl);
-              if (t.apiKey !== undefined) localStorage.setItem('langbai.translate.apiKey', t.apiKey);
-              if (t.model !== undefined) localStorage.setItem('langbai.translate.model', t.model);
+              if (t.baseUrl) localStorage.setItem('langbai.translate.baseUrl', t.baseUrl);
+              if (t.apiKey) localStorage.setItem('langbai.translate.apiKey', t.apiKey);
+              if (t.model) localStorage.setItem('langbai.translate.model', t.model);
             }
             window.dispatchEvent(new CustomEvent('langbai:config-updated', { detail: p.appConfig }));
             return;
@@ -298,17 +301,62 @@ export default function App() {
                 return { ...prev, telemetry: msg.payload as SystemTelemetry };
               case 'telemetry:colab':
                 return { ...prev, colabTelemetry: msg.payload as ColabTelemetry };
+              case 'instances:updated': {
+                const instances = msg.payload as WorkbenchSnapshot['instances'];
+                const activeInstance =
+                  instances.find((i) => i.id === prev.activeInstanceId) ?? instances[0] ?? prev.activeInstance;
+                return { ...prev, instances, activeInstance };
+              }
+              case 'nodes:updated': {
+                const p = msg.payload as { instanceId?: string; count?: number };
+                if (typeof p.count === 'number') {
+                  return { ...prev, objectInfoCount: p.count };
+                }
+                return prev;
+              }
+              case 'state:changed': {
+                const p = msg.payload as Partial<WorkbenchSnapshot>;
+                return {
+                  ...prev,
+                  ...(p.workflows ? { workflows: p.workflows } : {}),
+                  ...(p.jobs ? { jobs: p.jobs } : {}),
+                  ...(p.kernelSettings ? { kernelSettings: p.kernelSettings } : {}),
+                  ...(p.activeInstanceId ? { activeInstanceId: p.activeInstanceId } : {}),
+                };
+              }
               case 'workflow:updated':
               case 'workflow:activated': {
                 const p = msg.payload as {
                   workflow: WorkbenchSnapshot['activeWorkflow'];
                   compiled: WorkbenchSnapshot['compiledSchema'];
+                  missingNodes?: WorkbenchSnapshot['missingNodes'];
                 };
+                // Preserve any uncommitted local keystrokes/slider drags for the same workflow
+                let compiled = p.compiled;
+                const pending = pendingOverridesRef.current;
+                if (msg.type === 'workflow:updated' && pending && pending.workflowId === p.workflow.id) {
+                  const ov = pending.overrides;
+                  const patchList = (list: typeof compiled.pinnedParams) =>
+                    list.map((item) =>
+                      Object.prototype.hasOwnProperty.call(ov, item.id) ? { ...item, value: ov[item.id] } : item,
+                    );
+                  const patchedGroups = { ...compiled.groups };
+                  (Object.keys(patchedGroups) as Array<keyof typeof patchedGroups>).forEach((k) => {
+                    patchedGroups[k] = patchList(patchedGroups[k]);
+                  });
+                  compiled = {
+                    ...compiled,
+                    pinnedParams: patchList(compiled.pinnedParams),
+                    groups: patchedGroups,
+                    nodes: compiled.nodes.map((n) => ({ ...n, params: patchList(n.params) })),
+                  };
+                }
                 return {
                   ...prev,
                   activeWorkflow: p.workflow,
                   activeWorkflowId: p.workflow.id,
-                  compiledSchema: p.compiled,
+                  compiledSchema: compiled,
+                  ...(p.missingNodes !== undefined ? { missingNodes: p.missingNodes } : {}),
                 };
               }
               case 'job:updated': {
@@ -362,7 +410,23 @@ export default function App() {
     };
   }, [loadState]);
 
+  const flushPendingOverrides = useCallback(async () => {
+    if (debounceTimer.current) {
+      window.clearTimeout(debounceTimer.current);
+      debounceTimer.current = null;
+    }
+    const pending = pendingOverridesRef.current;
+    if (!pending || Object.keys(pending.overrides).length === 0) return;
+    pendingOverridesRef.current = null;
+    try {
+      await api.updateParams(pending.overrides, pending.workflowId);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const applyLocalOverrides = (overrides: Record<string, unknown>, recordHistory = true) => {
+    const wfId = snapshot?.activeWorkflowId;
     setSnapshot((prev) => {
       if (!prev) return prev;
       if (recordHistory) {
@@ -397,9 +461,20 @@ export default function App() {
       };
     });
 
+    if (wfId) {
+      if (pendingOverridesRef.current && pendingOverridesRef.current.workflowId === wfId) {
+        pendingOverridesRef.current.overrides = {
+          ...pendingOverridesRef.current.overrides,
+          ...overrides,
+        };
+      } else {
+        pendingOverridesRef.current = { workflowId: wfId, overrides: { ...overrides } };
+      }
+    }
+
     if (debounceTimer.current) window.clearTimeout(debounceTimer.current);
     debounceTimer.current = window.setTimeout(() => {
-      void api.updateParams(overrides);
+      void flushPendingOverrides();
     }, 150);
   };
 
@@ -443,6 +518,7 @@ export default function App() {
 
   const handleRun = async (batchCount = 1) => {
     try {
+      await flushPendingOverrides();
       await api.executeWorkflow({ batchCount });
       showToast(batchCount > 1 ? `已提交连续 ${batchCount} 张渲染任务` : '已提交渲染任务');
     } catch (err) {
@@ -452,6 +528,7 @@ export default function App() {
 
   const handleRunSweep = async (paramId: string, values: unknown[]) => {
     try {
+      await flushPendingOverrides();
       await api.executeWorkflow({ sweep: { paramId, values } });
       showToast(`已提交 ${values.length} 组参数对比批跑任务`);
     } catch (err) {
@@ -494,9 +571,25 @@ export default function App() {
                 className="h-full w-1/2 rounded-full bg-gradient-to-r from-sky-400 via-blue-500 to-indigo-500"
               />
             </div>
-            <div className="text-xs font-mono text-ink-muted flex items-center justify-between">
-              <span>{snapshot ? '工作台已就绪，正在进入...' : '正在唤醒工作台与本地算力引擎...'}</span>
-              <span className="text-accent font-semibold">v1.0</span>
+            <div className="text-xs font-mono text-ink-muted flex items-center justify-between gap-2">
+              <span className="truncate">
+                {snapshot
+                  ? '工作台已就绪，正在进入...'
+                  : loadError
+                  ? `连接后端中（${loadError}）...`
+                  : '正在唤醒工作台与本地算力引擎...'}
+              </span>
+              {loadError && !snapshot ? (
+                <button
+                  type="button"
+                  onClick={() => void loadState()}
+                  className="btn-secondary rounded px-2 py-0.5 text-[11px] shrink-0"
+                >
+                  重试
+                </button>
+              ) : (
+                <span className="text-accent font-semibold">v1.0</span>
+              )}
             </div>
           </div>
         </motion.div>
@@ -676,6 +769,7 @@ export default function App() {
                     );
                   }}
                   onSelectWorkflow={async (id) => {
+                    await flushPendingOverrides();
                     setUndoStack([]);
                     setRedoStack([]);
                     const res = await api.activateWorkflow(id);
@@ -686,12 +780,16 @@ export default function App() {
                             activeWorkflowId: id,
                             activeWorkflow: res.workflow,
                             compiledSchema: res.compiled,
+                            ...(res.missingNodes !== undefined ? { missingNodes: res.missingNodes } : {}),
                           }
                         : prev
                     );
                     showToast(`已切换工作流：${res.workflow.name}`);
                   }}
                   onImportWorkflow={async (name, json) => {
+                    await flushPendingOverrides();
+                    setUndoStack([]);
+                    setRedoStack([]);
                     const res = await api.importWorkflow({ name, json });
                     await loadState();
                     showToast(`已编译导入工作流：${res.workflow.name}`);
@@ -702,8 +800,8 @@ export default function App() {
                   onRun={handleRun}
                   onRunSweep={handleRunSweep}
                   onInterrupt={async () => {
-                    await api.interruptExecution();
-                    showToast('已发送中断信号');
+                    const res = await api.interruptExecution();
+                    showToast(res.ok ? '已发送中断信号' : '中断失败：ComfyUI 未响应或无运行中任务');
                   }}
                   onFavoriteJob={async (id, fav) => {
                     await api.favoriteJob(id, fav);
@@ -715,6 +813,9 @@ export default function App() {
                     showToast('已删除历史记录');
                   }}
                   onReuseJob={async (id) => {
+                    await flushPendingOverrides();
+                    setUndoStack([]);
+                    setRedoStack([]);
                     await api.reuseJob(id);
                     await loadState();
                     showToast('已恢复该次生成的全部参数');
@@ -729,6 +830,9 @@ export default function App() {
                 <WorksView
                   jobs={snapshot.jobs}
                   onReuseJob={async (id) => {
+                    await flushPendingOverrides();
+                    setUndoStack([]);
+                    setRedoStack([]);
                     await api.reuseJob(id);
                     await loadState();
                     setNav('studio');
@@ -749,14 +853,29 @@ export default function App() {
               <ErrorBoundary scopeName="在线画廊">
                 <OnlineGalleryView
                   onApplyParams={async (overrides, mode = 'replace') => {
+                    await flushPendingOverrides();
                     const finalOverrides = { ...overrides };
-                    if (mode === 'append' && typeof overrides.prompt === 'string') {
-                      const posParam = snapshot.compiledSchema.groups.prompt.find((p) => p.controlType === 'prompt');
-                      const cur = String(posParam?.value ?? '').trim();
-                      if (cur) finalOverrides.prompt = `${cur}, ${overrides.prompt}`;
+                    if (mode === 'append') {
+                      if (typeof overrides.prompt === 'string') {
+                        const posParam = snapshot.compiledSchema.groups.prompt.find((p) => p.controlType === 'prompt');
+                        const cur = String(posParam?.value ?? '').trim().replace(/,\s*$/, '');
+                        if (cur) finalOverrides.prompt = `${cur}, ${overrides.prompt}`;
+                      }
+                      if (typeof overrides.negative_prompt === 'string') {
+                        const negParam = snapshot.compiledSchema.groups.prompt.find((p) => p.controlType === 'negative-prompt');
+                        const curNeg = String(negParam?.value ?? '').trim().replace(/,\s*$/, '');
+                        if (curNeg) finalOverrides.negative_prompt = `${curNeg}, ${overrides.negative_prompt}`;
+                      }
                     }
-                    await applyLocalOverrides(finalOverrides);
-                    setNav('studio');
+                    try {
+                      const res = await api.updateParams(finalOverrides, snapshot.activeWorkflowId);
+                      setSnapshot((prev) =>
+                        prev ? { ...prev, activeWorkflow: res.workflow, compiledSchema: res.compiled } : prev,
+                      );
+                      setNav('studio');
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : '应用画廊参数失败');
+                    }
                   }}
                   onNotify={showToast}
                 />

@@ -1,22 +1,59 @@
 #!/usr/bin/env node
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 
-const SERVER_URL = (process.env.LANGBAI_SERVER_URL || 'http://127.0.0.1:3900').replace(/\/+$/, '');
+function resolveServerUrl(): string {
+  if (process.env.LANGBAI_SERVER_URL?.trim()) {
+    return process.env.LANGBAI_SERVER_URL.trim().replace(/\/+$/, '');
+  }
+  // Auto-discover active port written by Electron desktop shell when default 3900 was busy
+  const candidates = [
+    process.env.LANGBAI_DATA_DIR ? path.join(process.env.LANGBAI_DATA_DIR, 'active-port.json') : '',
+    process.env.APPDATA
+      ? path.join(process.env.APPDATA, 'Langbai ComfyUI Workbench', 'workbench-data', 'active-port.json')
+      : '',
+    path.join(os.homedir(), '.config', 'Langbai ComfyUI Workbench', 'workbench-data', 'active-port.json'),
+  ].filter(Boolean);
+  for (const file of candidates) {
+    try {
+      if (fs.existsSync(file)) {
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as { url?: string };
+        if (parsed.url && /^http:\/\/127\.0\.0\.1:\d+$/.test(parsed.url)) {
+          return parsed.url;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return 'http://127.0.0.1:3900';
+}
 
 async function apiRequest<T = unknown>(
   pathname: string,
-  init?: RequestInit
+  init?: RequestInit,
+  timeoutMs = 30_000,
 ): Promise<T> {
-  const res = await fetch(`${SERVER_URL}${pathname}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers || {}),
-    },
-  });
+  const baseUrl = resolveServerUrl();
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}${pathname}`, {
+      ...init,
+      signal: init?.signal ?? AbortSignal.timeout(timeoutMs),
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init?.headers || {}),
+      },
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Cannot reach Langbai ComfyUI Workbench server at ${baseUrl}: ${msg}`);
+  }
   const text = await res.text();
   let parsed: unknown;
   try {
@@ -41,8 +78,10 @@ async function emitActivity(
   resultSummary?: string
 ): Promise<void> {
   try {
-    await fetch(`${SERVER_URL}/api/mcp/events`, {
+    const baseUrl = resolveServerUrl();
+    await fetch(`${baseUrl}/api/mcp/events`, {
       method: 'POST',
+      signal: AbortSignal.timeout(1500),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         id,
@@ -67,17 +106,17 @@ async function trackedTool<T>(
   const id = `mcp-${crypto.randomUUID().slice(0, 8)}`;
   const startedAt = Date.now();
   const argsSummary = JSON.stringify(args ?? {}).slice(0, 140);
-  await emitActivity(id, toolName, argsSummary, 'running', startedAt);
+  void emitActivity(id, toolName, argsSummary, 'running', startedAt);
   try {
     const result = await handler();
     const summary = JSON.stringify(result).slice(0, 180);
-    await emitActivity(id, toolName, argsSummary, 'success', startedAt, summary);
+    void emitActivity(id, toolName, argsSummary, 'success', startedAt, summary);
     return {
       content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    await emitActivity(id, toolName, argsSummary, 'error', startedAt, msg);
+    void emitActivity(id, toolName, argsSummary, 'error', startedAt, msg);
     return {
       isError: true,
       content: [{ type: 'text' as const, text: `Error: ${msg}` }],
@@ -189,15 +228,22 @@ server.tool(
       if (!waitForCompletion) return res;
 
       const jobId = res.job.id;
-      for (let i = 0; i < 120; i++) {
+      let latest: { id: string; status: string; outputs?: unknown[]; error?: string } = res.job;
+      for (let i = 0; i < 180; i++) {
         await new Promise((r) => setTimeout(r, 2000));
-        const { jobs } = await apiRequest<{ jobs: Array<{ id: string; status: string }> }>('/api/jobs');
-        const current = jobs.find((j) => j.id === jobId);
-        if (current && (current.status === 'completed' || current.status === 'failed' || current.status === 'interrupted')) {
-          return { job: current };
+        try {
+          const current = await apiRequest<{ id: string; status: string; outputs?: unknown[]; error?: string }>(
+            `/api/jobs/${encodeURIComponent(jobId)}`,
+          );
+          latest = current;
+          if (current.status === 'completed' || current.status === 'failed' || current.status === 'interrupted') {
+            return { job: current };
+          }
+        } catch {
+          // continue polling
         }
       }
-      return { job: res.job, note: 'Still running after 4 minutes; check get_workbench_state.' };
+      return { job: latest, note: 'Still running after 6 minutes; check get_workbench_state.' };
     })
 );
 
@@ -358,8 +404,8 @@ server.tool(
   'run_parameter_sweep',
   'Execute a multi-value X-axis parameter comparison sweep on the active workflow (e.g. comparing steps [15, 22, 30] or cfg [3.5, 5.5, 7.5]). All other parameters inherit the current workflow.',
   {
-    paramId: z.string().describe('Exact nodeId.inputKey parameter ID (from get_workbench_state compiledSchema)'),
-    values: z.array(z.union([z.string(), z.number(), z.boolean()])).describe('Array of candidate values to sweep (max 12)'),
+    paramId: z.string().min(1).describe('Exact nodeId.inputKey parameter ID (from get_workbench_state compiledSchema)'),
+    values: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1).max(12).describe('Array of candidate values to sweep (1-12 items)'),
   },
   async ({ paramId, values }) =>
     trackedTool('run_parameter_sweep', { paramId, count: values.length }, async () => {
@@ -378,10 +424,22 @@ server.tool(
     patch: z
       .object({
         useCnMirror: z.boolean().optional(),
+        hfMirrorUrl: z.string().optional(),
+        gitMirrorPrefix: z.string().optional(),
         vramMode: z.enum(['auto', 'highvram', 'normalvram', 'medvram', 'lowvram']).optional(),
         fp16Vae: z.boolean().optional(),
         cpuVae: z.boolean().optional(),
         previewMethod: z.enum(['auto', 'latent2rgb', 'taesd', 'none']).optional(),
+        extraModelPaths: z
+          .array(
+            z.object({
+              id: z.string(),
+              name: z.string(),
+              basePath: z.string(),
+              enabled: z.boolean(),
+            }),
+          )
+          .optional(),
       })
       .optional()
       .describe('Optional partial settings update; omit to read current settings'),
@@ -433,19 +491,37 @@ server.tool(
         return { blocked: true, message: '永久删除操作必须在桌面端获得用户确认并传入 confirmPermanentDelete=true' };
       }
       if (args.action === 'save_positive') {
-        return await apiRequest('/api/library/positive', { method: 'POST', body: JSON.stringify(args) });
+        return await apiRequest('/api/library/positive', {
+          method: 'POST',
+          body: JSON.stringify({ id: args.id, name: args.name, category: args.category, prompt: args.prompt }),
+        });
       }
       if (args.action === 'delete_positive' && args.id) {
         return await apiRequest(`/api/library/positive/${encodeURIComponent(args.id)}`, { method: 'DELETE' });
       }
       if (args.action === 'save_negative') {
-        return await apiRequest('/api/library/negative', { method: 'POST', body: JSON.stringify(args) });
+        return await apiRequest('/api/library/negative', {
+          method: 'POST',
+          body: JSON.stringify({ id: args.id, name: args.name, category: args.category, prompt: args.prompt }),
+        });
       }
       if (args.action === 'delete_negative' && args.id) {
         return await apiRequest(`/api/library/negative/${encodeURIComponent(args.id)}`, { method: 'DELETE' });
       }
       if (args.action === 'save_style') {
-        return await apiRequest('/api/library/styles', { method: 'POST', body: JSON.stringify(args) });
+        return await apiRequest('/api/library/styles', {
+          method: 'POST',
+          body: JSON.stringify({
+            id: args.id,
+            name: args.name,
+            category: args.category,
+            modelFamily: args.modelFamily,
+            positive: args.positive,
+            negative: args.negative,
+            coverUrl: args.coverUrl,
+            favorite: args.favorite,
+          }),
+        });
       }
       if (args.action === 'delete_style' && args.id) {
         return await apiRequest(`/api/library/styles/${encodeURIComponent(args.id)}`, { method: 'DELETE' });
@@ -469,7 +545,17 @@ server.tool(
   },
   async (args) =>
     trackedTool('manage_works_collection', { action: args.action, groupId: args.groupId, jobId: args.jobId }, async () => {
-      if (args.action === 'list') return await apiRequest('/api/library');
+      if (args.action === 'list') {
+        const [library, jobsRes] = await Promise.all([
+          apiRequest<Record<string, unknown>>('/api/library'),
+          apiRequest<{ jobs: unknown[] }>('/api/jobs'),
+        ]);
+        return {
+          workGroups: library.workGroups,
+          workMeta: library.workMeta,
+          works: jobsRes.jobs,
+        };
+      }
       if (args.action === 'create_group' && args.name) {
         return await apiRequest('/api/works/groups', { method: 'POST', body: JSON.stringify({ name: args.name }) });
       }
@@ -521,6 +607,19 @@ server.tool(
             apiKey: z.string().optional(),
             model: z.string().optional(),
           })
+          .optional(),
+        network: z
+          .object({
+            proxyUrl: z.string().optional(),
+            outputDir: z.string().optional(),
+            filenamePrefix: z.string().optional(),
+            closeAction: z.enum(['ask', 'tray', 'quit']).optional(),
+            gelbooruUserId: z.string().optional(),
+            gelbooruApiKey: z.string().optional(),
+          })
+          .optional(),
+        resolutionPresets: z
+          .array(z.object({ id: z.string(), label: z.string(), w: z.number(), h: z.number() }))
           .optional(),
         kernelSettings: z.record(z.unknown()).optional(),
       })
@@ -594,7 +693,12 @@ server.tool(
     trackedTool('manage_online_gallery', { action, source, query, page }, async () => {
       if (action === 'cache_stats') return await apiRequest('/api/gallery/cache');
       if (action === 'clear_cache') return await apiRequest('/api/gallery/cache', { method: 'DELETE' });
-      if (action === 'aitag_detail' && workId) return await apiRequest(`/api/gallery/work/${workId}`);
+      if (action === 'aitag_detail') {
+        if (!workId || workId <= 0) {
+          throw new Error('workId (positive integer) is required for aitag_detail');
+        }
+        return await apiRequest(`/api/gallery/work/${workId}`);
+      }
       if (source === 'aitag') {
         return await apiRequest(`/api/gallery/search?page=${page}&q=${encodeURIComponent(query || '')}`);
       }
