@@ -158,6 +158,7 @@ export const SettingsView: React.FC<Props> = ({
   // G8 Diagnostics
   const [diagText, setDiagText] = useState<string>('');
   const [loadingDiag, setLoadingDiag] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'appearance' | 'tags' | 'audio' | 'network' | 'diagnostics'>('appearance');
 
   const refreshTagPack = async () => {
     try {
@@ -298,17 +299,49 @@ export const SettingsView: React.FC<Props> = ({
   const isChosenInstalled = tagPackStatus?.installed.includes(chosenPackLang) ?? false;
   const isChosenShared = tagPackStatus?.sharedFromNovelAi.includes(chosenPackLang) ?? false;
 
+  const SETTINGS_TABS = [
+    { id: 'appearance', label: '外观与字体', icon: Palette },
+    { id: 'tags', label: '词库与翻译', icon: BookOpen },
+    { id: 'audio', label: '音频与提示', icon: Volume2 },
+    { id: 'network', label: '网络与内核', icon: Sliders },
+    { id: 'diagnostics', label: '诊断与快捷键', icon: Keyboard },
+  ] as const;
+
   return (
-    <div className="h-full overflow-y-auto bg-canvas">
-      <div className="max-w-3xl mx-auto px-6 py-6 space-y-5">
-        <div>
-          <h1 className="text-lg font-bold text-ink-primary">软件设置</h1>
-          <p className="text-xs text-ink-muted mt-0.5">
-            外观排版、51 万条离线 Danbooru 词库、提示音、翻译引擎、画廊缓存与系统诊断
-          </p>
+    <div className="h-full flex bg-canvas overflow-hidden">
+      {/* Left Settings Category Rail */}
+      <aside className="w-48 border-r border-border-subtle bg-panel p-3 flex flex-col gap-1 shrink-0">
+        <div className="px-2.5 py-2 mb-1">
+          <h1 className="text-sm font-bold text-ink-primary">软件设置</h1>
+          <p className="text-[11px] text-ink-muted mt-0.5">按功能分类管理</p>
         </div>
+        {SETTINGS_TABS.map((t) => {
+          const Icon = t.icon;
+          const active = settingsTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setSettingsTab(t.id)}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+                active
+                  ? 'bg-accent/15 text-accent border border-accent/30'
+                  : 'text-ink-secondary hover:bg-surface-hover hover:text-ink-primary border border-transparent'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span>{t.label}</span>
+            </button>
+          );
+        })}
+      </aside>
+
+      {/* Right Settings Content Area */}
+      <div className="flex-1 overflow-y-auto px-6 py-5">
+      <div className="max-w-3xl mx-auto space-y-5">
 
         {/* G2: 外观、字体与交互动画 */}
+        {settingsTab === 'appearance' && (
         <section className="rounded-xl bg-panel border border-border-subtle p-5 space-y-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
             <Palette className="w-4 h-4 text-accent" />
@@ -496,12 +529,14 @@ export const SettingsView: React.FC<Props> = ({
               排版预览：当前正文字体清晰饱满，适合长时间查看 <span className="font-mono text-ink-primary">ComfyUI</span> 参数与中文标签。
             </span>
             <span className="text-[11px] font-mono text-accent">
-              {FONT_FAMILY_OPTIONS.find((f) => f.id === fontFamily)?.label} · {FONT_SCALE_OPTIONS.find((o) => o.id === fontScale)?.desc} · Weight {fontWeight}
+              {FONT_FAMILY_OPTIONS.find((f) => f.id === fontFamily)?.label ?? '自定义导入字体'} · {FONT_SCALE_OPTIONS.find((o) => o.id === fontScale)?.desc} · Weight {fontWeight}
             </span>
           </div>
         </section>
+        )}
 
         {/* A1: 离线多语 Danbooru 大词库 + 自定义 CSV/JSON 导入 */}
+        {settingsTab === 'tags' && (
         <section className="rounded-xl bg-panel border border-border-subtle p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
@@ -611,8 +646,10 @@ export const SettingsView: React.FC<Props> = ({
             </div>
           </div>
         </section>
+        )}
 
         {/* G4: 完成提示音进阶设置 */}
+        {settingsTab === 'audio' && (
         <section className="rounded-xl bg-panel border border-border-subtle p-5 space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
@@ -695,8 +732,10 @@ export const SettingsView: React.FC<Props> = ({
             </button>
           </div>
         </section>
+        )}
 
         {/* A6: 提示词翻译设置 */}
+        {settingsTab === 'tags' && (
         <section className="rounded-xl bg-panel border border-border-subtle p-5 space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
@@ -758,8 +797,10 @@ export const SettingsView: React.FC<Props> = ({
             </div>
           )}
         </section>
+        )}
 
         {/* 网络镜像、画廊缓存与本机启动参数 */}
+        {settingsTab === 'network' && (
         <section className="rounded-xl bg-panel border border-border-subtle p-5 space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
@@ -827,8 +868,10 @@ export const SettingsView: React.FC<Props> = ({
             </button>
           </div>
         </section>
+        )}
 
         {/* G8: 系统诊断日志与快捷键 */}
+        {settingsTab === 'diagnostics' && (
         <section className="rounded-xl bg-panel border border-border-subtle p-5 space-y-3">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
@@ -893,6 +936,8 @@ export const SettingsView: React.FC<Props> = ({
             ))}
           </div>
         </section>
+        )}
+      </div>
       </div>
     </div>
   );

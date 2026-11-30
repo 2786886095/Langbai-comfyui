@@ -33,8 +33,8 @@ const ALL_TOOLS: ToolMeta[] = [
   { id: 'clear', label: '清空' },
 ];
 
-const TOOLBAR_STORAGE_KEY = 'langbai.promptToolbar.pinned.v1';
-const DEFAULT_PINNED: ToolbarToolId[] = ['capsule', 'translate', 'preset', 'format', 'codex'];
+const TOOLBAR_STORAGE_KEY = 'langbai.promptToolbar.pinned.v2';
+const DEFAULT_PINNED: ToolbarToolId[] = ['capsule', 'translate', 'preset'];
 
 function loadPinnedTools(): ToolbarToolId[] {
   try {
@@ -42,7 +42,7 @@ function loadPinnedTools(): ToolbarToolId[] {
     if (!raw) return DEFAULT_PINNED;
     const parsed = JSON.parse(raw) as ToolbarToolId[];
     if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed.slice(0, 5);
+      return parsed.slice(0, 3);
     }
   } catch {
     // ignore
@@ -274,11 +274,10 @@ export const PromptEditor: React.FC<Props> = ({
     let next: ToolbarToolId[];
     if (pinnedTools.includes(toolId)) {
       next = pinnedTools.filter((t) => t !== toolId);
-    } else if (pinnedTools.length < 5) {
+    } else if (pinnedTools.length < 3) {
       next = [...pinnedTools, toolId];
     } else {
-      // Replace the last pinned item
-      next = [...pinnedTools.slice(0, 4), toolId];
+      next = [...pinnedTools.slice(0, 2), toolId];
     }
     setPinnedTools(next);
     localStorage.setItem(TOOLBAR_STORAGE_KEY, JSON.stringify(next));
@@ -321,55 +320,58 @@ export const PromptEditor: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* A4 Customizable Prompt Toolbar (compact single-flow + non-clipping popover + spring animations) */}
-      <div className="flex items-center gap-1 flex-wrap relative">
-        {pinnedTools.map((id) => {
-          const meta = ALL_TOOLS.find((t) => t.id === id);
-          if (!meta) return null;
-          return (
+      {/* A4 Crisp Single-Row Prompt Toolbar (3 primary buttons + More popover — never wraps jaggedly) */}
+      <div className="flex items-center justify-between gap-1 flex-nowrap relative">
+        <div className="flex items-center gap-1 min-w-0">
+          {pinnedTools.map((id) => {
+            const meta = ALL_TOOLS.find((t) => t.id === id);
+            if (!meta) return null;
+            return (
+              <motion.button
+                key={id}
+                whileTap={{ scale: 0.95 }}
+                type="button"
+                onClick={() => runTool(id)}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors border ${
+                  id === 'capsule'
+                    ? 'bg-accent/10 border-accent/25 text-accent hover:bg-accent/20'
+                    : 'bg-surface-subtle border-border-subtle text-ink-secondary hover:text-ink-primary hover:bg-surface-hover'
+                }`}
+              >
+                {renderToolIcon(id)}
+                <span>{meta.label}</span>
+              </motion.button>
+            );
+          })}
+
+          {preTranslateBackup !== null && (
             <motion.button
-              key={id}
+              initial={{ opacity: 0, scale: 0.92 }}
+              animate={{ opacity: 1, scale: 1 }}
               whileTap={{ scale: 0.95 }}
               type="button"
-              onClick={() => runTool(id)}
-              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-medium transition-colors border ${
-                id === 'capsule'
-                  ? 'bg-accent/10 border-accent/25 text-accent hover:bg-accent/20'
-                  : 'bg-surface-subtle border-border-subtle text-ink-secondary hover:text-ink-primary hover:bg-surface-hover'
-              }`}
+              onClick={() => {
+                onChange(preTranslateBackup);
+                setPreTranslateBackup(null);
+                onNotify?.('已还原翻译前提示词');
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap bg-amber-500/15 border border-amber-500/30 text-amber-500 hover:bg-amber-500/25"
             >
-              {renderToolIcon(id)}
-              <span>{meta.label}</span>
+              <Undo2 className="w-3 h-3" />
+              还原
             </motion.button>
-          );
-        })}
-
-        {preTranslateBackup !== null && (
-          <motion.button
-            initial={{ opacity: 0, scale: 0.92 }}
-            animate={{ opacity: 1, scale: 1 }}
-            whileTap={{ scale: 0.95 }}
-            type="button"
-            onClick={() => {
-              onChange(preTranslateBackup);
-              setPreTranslateBackup(null);
-              onNotify?.('已还原翻译前提示词');
-            }}
-            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-medium bg-amber-500/15 border border-amber-500/30 text-amber-500 hover:bg-amber-500/25"
-          >
-            <Undo2 className="w-3 h-3" />
-            翻译还原
-          </motion.button>
-        )}
+          )}
+        </div>
 
         <motion.button
           whileTap={{ scale: 0.94 }}
           type="button"
           onClick={() => { setMoreOpen((v) => !v); setArranging(false); }}
-          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-surface-subtle hover:bg-surface-hover border border-border-subtle text-[11px] text-ink-secondary"
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-surface-subtle hover:bg-surface-hover border border-border-subtle text-[11px] text-ink-secondary shrink-0"
           title="更多工具与布局自定义"
         >
           <MoreHorizontal className="w-3.5 h-3.5" />
+          <span>更多</span>
         </motion.button>
 
         <AnimatePresence>

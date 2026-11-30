@@ -15,7 +15,7 @@
   "build": {
     "appId": "com.langbai.comfyui.workbench",
     "productName": "Langbai ComfyUI Workbench",
-    "electronVersion": "33.3.1",
+    "electronVersion": "35.7.5",
     "directories": {
       "output": "release"
     },
@@ -52,7 +52,7 @@
     }
   },
   "devDependencies": {
-    "electron": "33.3.1",
+    "electron": "35.7.5",
     "electron-builder": "^25.1.8",
     "esbuild": "^0.24.2"
   }
