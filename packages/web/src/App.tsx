@@ -484,7 +484,7 @@ export default function App() {
   }
 
   return (
-    <MotionConfig reducedMotion={animationsEnabled ? 'user' : 'always'}>
+    <MotionConfig reducedMotion={animationsEnabled ? 'never' : 'always'}>
       <div className="h-screen overflow-hidden flex flex-col">
         <TelemetryBar
           activeInstance={snapshot.activeInstance}

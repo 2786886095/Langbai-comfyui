@@ -16,7 +16,9 @@ import {
   ZoomOut,
   Maximize2,
   Download,
+  PanelLeft,
   PanelRight,
+  ChevronLeft,
   Clock,
   Star,
   RotateCcw,
@@ -129,6 +131,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [zoom, setZoom] = useState(100);
   const [batchCount, setBatchCount] = useState(1);
   const [sweepOpen, setSweepOpen] = useState(false);
+  const [showLeftPanel, setShowLeftPanel] = useState(true);
   const [showGallery, setShowGallery] = useState(false);
   const [galleryFilter, setGalleryFilter] = useState<'all' | 'fav'>('all');
   const [galleryLayout, setGalleryLayout] = useState<'list' | 'grid'>('list');
@@ -356,11 +359,17 @@ export const StudioView: React.FC<StudioViewProps> = ({
         </div>
       )}
 
-      {/* LEFT PARAMETER INSPECTOR (Resizable!) */}
-      <aside
-        style={{ ['--sb-w' as string]: `${sidebarWidth}px` }}
-        className="w-full lg:w-[var(--sb-w)] border-r bg-white dark:bg-obsidian-900 flex flex-col shrink-0 min-h-0"
-      >
+      {/* LEFT PARAMETER INSPECTOR (Resizable + Smooth Collapsible Spring Animation) */}
+      <AnimatePresence initial={false}>
+        {showLeftPanel && (
+          <motion.aside
+            key="left-inspector"
+            initial={{ width: 0, opacity: 0, x: -16 }}
+            animate={{ width: sidebarWidth, opacity: 1, x: 0 }}
+            exit={{ width: 0, opacity: 0, x: -16 }}
+            transition={{ type: 'spring', stiffness: 340, damping: 32 }}
+            className="border-r bg-white dark:bg-obsidian-900 flex flex-col shrink-0 min-h-0 overflow-hidden"
+          >
         {/* Workflow Selector + Import + Undo/Redo */}
         <div className="p-3 border-b space-y-2.5">
           <div className="flex items-center gap-1.5">
@@ -943,20 +952,36 @@ export const StudioView: React.FC<StudioViewProps> = ({
             </motion.button>
           </div>
         </div>
-      </aside>
+      </motion.aside>
+        )}
+      </AnimatePresence>
 
       {/* Draggable Split Resize Handle */}
-      <div
-        onMouseDown={startResize}
-        title="左右拖拽调整侧栏宽度"
-        className="hidden lg:block w-1 cursor-col-resize bg-transparent hover:bg-blue-500/60 transition-colors shrink-0"
-      />
+      {showLeftPanel && (
+        <div
+          onMouseDown={startResize}
+          title="左右拖拽调整侧栏宽度"
+          className="hidden lg:block w-1 cursor-col-resize bg-transparent hover:bg-blue-500/60 transition-colors shrink-0"
+        />
+      )}
 
       {/* CENTER CANVAS VIEWPORT */}
       <section className="flex-1 flex flex-col min-w-0 bg-[#ECEEF2] dark:bg-obsidian-950">
         {/* Canvas Toolbar */}
         <div className="h-11 border-b bg-white dark:bg-obsidian-900 px-4 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2 text-xs text-zinc-700 dark:text-[#D5D9E4] min-w-0">
+            <button
+              type="button"
+              onClick={() => setShowLeftPanel((v) => !v)}
+              className={`rounded border p-1.5 transition-colors shrink-0 ${
+                showLeftPanel
+                  ? 'border-blue-500/40 bg-blue-500/10 text-blue-600 dark:text-blue-400'
+                  : 'btn-secondary'
+              }`}
+              title={showLeftPanel ? '收起左侧参数栏' : '展开左侧参数栏'}
+            >
+              <PanelLeft className="w-3.5 h-3.5" />
+            </button>
             <span className="font-medium truncate">{activeWorkflow.name}</span>
             <span className="text-zinc-400 dark:text-obsidian-700">|</span>
             <span className="font-mono text-[11px] text-zinc-500 dark:text-[#9AA1B2] shrink-0">
@@ -1126,10 +1151,10 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 </div>
               </div>
             ) : activeJob && activeJob.status === 'failed' ? (
-              <div className="max-w-md studio-card p-6 text-center space-y-2.5">
+              <div className="max-w-md w-full studio-card p-6 text-center space-y-2.5 overflow-hidden">
                 <AlertCircle className="w-6 h-6 text-rose-500 mx-auto" />
                 <div className="text-sm font-semibold">渲染未完成</div>
-                <p className="text-xs text-zinc-600 dark:text-[#C2C7D4] leading-relaxed">
+                <p className="text-xs text-zinc-600 dark:text-[#C2C7D4] leading-relaxed break-words">
                   {activeJob.error}
                 </p>
                 <div className="flex items-center justify-center gap-2 pt-2">
@@ -1213,14 +1238,37 @@ export const StudioView: React.FC<StudioViewProps> = ({
             )}
           </div>
 
+          {/* Floating Right-Edge Handle Pill when Gallery is Closed */}
+          <AnimatePresence>
+            {!showGallery && (
+              <motion.button
+                key="gallery-open-pill"
+                type="button"
+                initial={{ x: 24, opacity: 0 }}
+                animate={{ x: 0, opacity: 1 }}
+                exit={{ x: 24, opacity: 0 }}
+                transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+                onClick={() => setShowGallery(true)}
+                title="向左悬浮展开历史图库与队列"
+                className="absolute right-0 top-1/2 -translate-y-1/2 z-10 flex items-center gap-1 pl-2 pr-1.5 py-2.5 rounded-l-xl border border-r-0 border-border-subtle bg-panel/95 backdrop-blur-md shadow-lg text-xs font-medium text-ink-secondary hover:text-accent hover:bg-panel transition-colors"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span className="[writing-mode:vertical-rl] tracking-wider">
+                  图库 {filteredJobs.length > 0 ? `(${filteredJobs.length})` : ''}
+                </span>
+              </motion.button>
+            )}
+          </AnimatePresence>
+
           {/* RIGHT FLOATING GALLERY & QUEUE DRAWER (Expands leftward over canvas without shifting preview image) */}
           <AnimatePresence>
             {showGallery && (
               <motion.div
-                initial={{ x: '100%', opacity: 0.35 }}
+                key="right-gallery-drawer"
+                initial={{ x: '100%', opacity: 0.2 }}
                 animate={{ x: 0, opacity: 1 }}
                 exit={{ x: '100%', opacity: 0 }}
-                transition={{ type: 'spring', stiffness: 360, damping: 34 }}
+                transition={{ type: 'spring', stiffness: 340, damping: 32 }}
                 className="absolute top-0 right-0 bottom-0 z-20 flex shadow-2xl"
               >
                 <div
@@ -1229,8 +1277,8 @@ export const StudioView: React.FC<StudioViewProps> = ({
                   className="hidden lg:block w-1.5 cursor-col-resize bg-transparent hover:bg-blue-500/60 transition-colors shrink-0"
                 />
                 <aside
-                  style={{ width: galleryWidth }}
-                  className="border-l border-border-subtle bg-panel/95 backdrop-blur-md flex flex-col shrink-0 h-full"
+                  style={{ width: galleryLayout === 'grid' ? Math.max(galleryWidth, 340) : galleryWidth }}
+                  className="border-l border-border-subtle bg-panel/95 backdrop-blur-md flex flex-col shrink-0 h-full transition-[width] duration-200 ease-out"
                 >
                 <div className="px-3.5 py-2.5 border-b flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-zinc-900 dark:text-[#F3F4F6] truncate">
@@ -1240,7 +1288,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setGalleryFilter('all')}
-                      className={`rounded px-1.5 py-0.5 text-[11px] ${
+                      className={`rounded px-1.5 py-0.5 text-[11px] transition-colors ${
                         galleryFilter === 'all'
                           ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300 font-medium'
                           : 'text-zinc-500 dark:text-[#9AA1B2]'
@@ -1251,7 +1299,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setGalleryFilter('fav')}
-                      className={`rounded px-1.5 py-0.5 text-[11px] ${
+                      className={`rounded px-1.5 py-0.5 text-[11px] transition-colors ${
                         galleryFilter === 'fav'
                           ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300 font-medium'
                           : 'text-zinc-500 dark:text-[#9AA1B2]'
@@ -1262,7 +1310,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setGalleryLayout((l) => (l === 'list' ? 'grid' : 'list'))}
-                      className="p-1 rounded text-zinc-500 dark:text-[#9AA1B2] hover:bg-zinc-100 dark:hover:bg-obsidian-800"
+                      className="p-1 rounded text-zinc-500 dark:text-[#9AA1B2] hover:bg-zinc-100 dark:hover:bg-obsidian-800 transition-colors"
                       title={galleryLayout === 'list' ? '切换双列网格视图' : '切换详情列表视图'}
                     >
                       {galleryLayout === 'list' ? (
@@ -1271,13 +1319,21 @@ export const StudioView: React.FC<StudioViewProps> = ({
                         <List className="w-3.5 h-3.5" />
                       )}
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowGallery(false)}
+                      className="p-1 rounded text-zinc-500 dark:text-[#9AA1B2] hover:bg-zinc-100 dark:hover:bg-obsidian-800 transition-colors"
+                      title="收起图库抽屉"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
 
                 <div
                   className={
                     galleryLayout === 'grid' && filteredJobs.length > 0
-                      ? 'flex-1 overflow-y-auto p-2.5 grid grid-cols-2 gap-2 content-start'
+                      ? 'flex-1 overflow-y-auto p-2.5 grid grid-cols-2 gap-2.5 content-start'
                       : 'flex-1 overflow-y-auto divide-y divide-zinc-200 dark:divide-obsidian-700/70'
                   }
                 >
@@ -1286,6 +1342,91 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     <Clock className="w-5 h-5 mx-auto opacity-60" />
                     <div>{galleryFilter === 'fav' ? '暂无收藏项' : '暂无生成记录'}</div>
                   </div>
+                ) : galleryLayout === 'grid' ? (
+                  filteredJobs.map((job) => (
+                    <div
+                      key={job.id}
+                      onClick={() => setSelectedJobId(job.id)}
+                      className={`rounded-xl border p-2 cursor-pointer flex flex-col gap-1.5 overflow-hidden transition-all ${
+                        activeJob?.id === job.id
+                          ? 'bg-blue-500/10 border-blue-500/60 ring-1 ring-blue-500/30'
+                          : 'bg-surface-subtle/60 border-border-subtle hover:border-accent/50'
+                      }`}
+                    >
+                      {job.outputs[0] ? (
+                        <img
+                          src={job.outputs[0].url}
+                          alt=""
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setLightboxJobId(job.id);
+                          }}
+                          title="点击独立大图预览（不打断后台生成）"
+                          className="w-full aspect-square rounded-lg object-cover border border-border-subtle hover:opacity-95 transition-opacity"
+                        />
+                      ) : (
+                        <div className="w-full aspect-[4/3] rounded-lg border border-border-subtle bg-panel flex flex-col items-center justify-center gap-1">
+                          {job.status === 'completed' ? (
+                            <CheckCircle2 className="w-5 h-5 text-emerald-500" />
+                          ) : job.status === 'failed' ? (
+                            <AlertCircle className="w-5 h-5 text-rose-500" />
+                          ) : (
+                            <Loader2 className="w-5 h-5 text-blue-500 animate-spin" />
+                          )}
+                          <span className="text-[10px] text-ink-muted">
+                            {job.status === 'failed' ? '未完成' : job.status === 'completed' ? '已完成' : '生成中'}
+                          </span>
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-medium text-ink-primary truncate" title={job.workflowName}>
+                          {job.workflowName}
+                        </div>
+                        <div className="text-[10px] font-mono text-ink-muted truncate">
+                          {new Date(job.startedAt).toLocaleTimeString()}
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between pt-0.5 border-t border-border-subtle/60">
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onFavoriteJob(job.id, !job.favorite);
+                            }}
+                            className={`p-1 rounded hover:bg-surface-hover ${job.favorite ? 'text-amber-400' : 'text-ink-muted'}`}
+                            title="收藏"
+                          >
+                            <Star className={`w-3 h-3 ${job.favorite ? 'fill-current' : ''}`} />
+                          </button>
+                          {job.promptSnapshot && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void onReuseJob(job.id);
+                              }}
+                              className="p-1 rounded text-ink-muted hover:text-accent hover:bg-surface-hover"
+                              title="复用此图参数"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void onDeleteJob(job.id);
+                          }}
+                          className="p-1 rounded text-ink-muted hover:text-rose-500 hover:bg-surface-hover"
+                          title="删除记录"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ))
                 ) : (
                   filteredJobs.map((job) => (
                     <div

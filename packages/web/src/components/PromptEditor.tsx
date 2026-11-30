@@ -381,7 +381,7 @@ export const PromptEditor: React.FC<Props> = ({
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: -4, scale: 0.96 }}
               transition={{ type: 'spring', stiffness: 420, damping: 30 }}
-              className="absolute left-0 top-full mt-1.5 z-30 w-56 rounded-xl bg-panel border border-border-subtle shadow-2xl p-1.5 space-y-1"
+              className="absolute right-0 top-full mt-1.5 z-30 w-56 rounded-xl bg-panel border border-border-subtle shadow-2xl p-1.5 space-y-1"
             >
               {!arranging ? (
                 <>
@@ -403,7 +403,7 @@ export const PromptEditor: React.FC<Props> = ({
                     className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-accent hover:bg-accent/10 transition-colors"
                   >
                     <Settings2 className="w-3.5 h-3.5" />
-                    <span>自定义主栏工具 (最多5个)</span>
+                    <span>自定义主栏工具 (最多3个)</span>
                   </button>
                 </>
               ) : (
