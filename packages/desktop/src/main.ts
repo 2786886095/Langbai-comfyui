@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn, ChildProcess } from 'node:child_process';
@@ -20,25 +20,27 @@ function findAvailablePort(startPort: number): Promise<number> {
   });
 }
 
-async function waitForServer(port: number, retries = 40): Promise<void> {
+async function waitForServer(port: number, retries = 50): Promise<boolean> {
   for (let i = 0; i < retries; i++) {
     try {
       const res = await fetch(`http://127.0.0.1:${port}/api/health`);
-      if (res.ok) return;
+      if (res.ok) return true;
     } catch {
       // retry
     }
     await new Promise((r) => setTimeout(r, 200));
   }
+  return false;
 }
 
-async function startEmbeddedServer(): Promise<number> {
+async function startEmbeddedServer(): Promise<{ port: number; ok: boolean; stderr: string }> {
   serverPort = await findAvailablePort(3900);
   const appBase = app.isPackaged ? app.getAppPath() : path.resolve(__dirname, '..');
   const serverEntry = path.join(appBase, 'bundled', 'server.cjs');
   const webDist = path.join(appBase, 'bundled', 'web');
   const dataDir = path.join(app.getPath('userData'), 'workbench-data');
 
+  let stderrBuf = '';
   serverProcess = spawn(process.execPath, [serverEntry], {
     env: {
       ...process.env,
@@ -52,11 +54,13 @@ async function startEmbeddedServer(): Promise<number> {
   });
 
   serverProcess.stderr?.on('data', (d) => {
-    console.error('[server]', String(d));
+    const chunk = String(d);
+    stderrBuf += chunk;
+    console.error('[server]', chunk);
   });
 
-  await waitForServer(serverPort);
-  return serverPort;
+  const ok = await waitForServer(serverPort);
+  return { port: serverPort, ok, stderr: stderrBuf };
 }
 
 function createWindow(port: number) {
@@ -104,7 +108,15 @@ ipcMain.on('window:toggle-maximize', () => {
 ipcMain.on('window:close', () => mainWindow?.close());
 
 app.whenReady().then(async () => {
-  const port = await startEmbeddedServer();
+  const { port, ok, stderr } = await startEmbeddedServer();
+  if (!ok) {
+    dialog.showErrorBox(
+      'Langbai ComfyUI Workbench 启动失败',
+      `内置后端服务未能在端口 ${port} 启动。\n\n${stderr.slice(0, 1000) || '请检查端口占用或防病毒拦截。'}`,
+    );
+    app.quit();
+    return;
+  }
   createWindow(port);
 });
 

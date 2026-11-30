@@ -6,7 +6,32 @@ import { createHash } from 'node:crypto';
 import { createGunzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
-import { DatabaseSync } from 'node:sqlite';
+import { createRequire } from 'node:module';
+
+interface SqliteStatementLike {
+  all(...params: unknown[]): unknown[];
+  get(...params: unknown[]): unknown;
+}
+
+interface SqliteDbLike {
+  prepare(sql: string): SqliteStatementLike;
+  close(): void;
+}
+
+type DatabaseSyncCtor = new (path: string, options?: { readOnly?: boolean }) => SqliteDbLike;
+
+let cachedDatabaseSync: DatabaseSyncCtor | null | undefined;
+function getDatabaseSyncCtor(): DatabaseSyncCtor | null {
+  if (cachedDatabaseSync !== undefined) return cachedDatabaseSync;
+  try {
+    const req = createRequire(typeof __filename === 'string' ? __filename : import.meta.url);
+    const mod = req('node:sqlite') as { DatabaseSync?: DatabaseSyncCtor };
+    cachedDatabaseSync = mod?.DatabaseSync ?? null;
+  } catch {
+    cachedDatabaseSync = null;
+  }
+  return cachedDatabaseSync;
+}
 
 export type TagPackLanguage = 'zh-CN' | 'zh-TW' | 'ja-JP' | 'ko-KR';
 
@@ -92,7 +117,7 @@ export class TagPackManager {
   private readonly novelAiSharedDir: string;
   private readonly selectionFile: string;
   private activeLang: TagPackLanguage | null = null;
-  private openDb: { file: string; db: DatabaseSync } | null = null;
+  private openDb: { file: string; db: SqliteDbLike } | null = null;
   private downloadState: TagPackDownloadState = {
     active: false,
     language: null,
@@ -173,7 +198,9 @@ export class TagPackManager {
     return null;
   }
 
-  private getDb(lang: TagPackLanguage): DatabaseSync | null {
+  private getDb(lang: TagPackLanguage): SqliteDbLike | null {
+    const DatabaseSync = getDatabaseSyncCtor();
+    if (!DatabaseSync) return null;
     const resolved = this.resolvePackFile(lang);
     if (!resolved) return null;
     if (this.openDb && this.openDb.file === resolved.file) return this.openDb.db;
