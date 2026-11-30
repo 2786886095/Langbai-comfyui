@@ -409,6 +409,101 @@ server.tool(
     })
 );
 
+// 17. G6: Manage prompt presets & style library (permanent delete requires explicit confirmation)
+server.tool(
+  'manage_prompt_library',
+  'List, save, or delete positive presets, negative presets, and style presets (with cover/model family). Permanent deletion requires confirmPermanentDelete=true.',
+  {
+    action: z.enum(['list', 'save_positive', 'delete_positive', 'save_negative', 'delete_negative', 'save_style', 'delete_style']),
+    id: z.string().optional(),
+    name: z.string().optional(),
+    category: z.string().optional(),
+    modelFamily: z.string().optional(),
+    prompt: z.string().optional(),
+    positive: z.string().optional(),
+    negative: z.string().optional(),
+    coverUrl: z.string().optional(),
+    favorite: z.boolean().optional(),
+    confirmPermanentDelete: z.boolean().optional().describe('Must be true for delete_* actions after user confirmation'),
+  },
+  async (args) =>
+    trackedTool('manage_prompt_library', { action: args.action, id: args.id, name: args.name }, async () => {
+      if (args.action === 'list') return await apiRequest('/api/library');
+      if (args.action.startsWith('delete_') && !args.confirmPermanentDelete) {
+        return { blocked: true, message: '永久删除操作必须在桌面端获得用户确认并传入 confirmPermanentDelete=true' };
+      }
+      if (args.action === 'save_positive') {
+        return await apiRequest('/api/library/positive', { method: 'POST', body: JSON.stringify(args) });
+      }
+      if (args.action === 'delete_positive' && args.id) {
+        return await apiRequest(`/api/library/positive/${encodeURIComponent(args.id)}`, { method: 'DELETE' });
+      }
+      if (args.action === 'save_negative') {
+        return await apiRequest('/api/library/negative', { method: 'POST', body: JSON.stringify(args) });
+      }
+      if (args.action === 'delete_negative' && args.id) {
+        return await apiRequest(`/api/library/negative/${encodeURIComponent(args.id)}`, { method: 'DELETE' });
+      }
+      if (args.action === 'save_style') {
+        return await apiRequest('/api/library/styles', { method: 'POST', body: JSON.stringify(args) });
+      }
+      if (args.action === 'delete_style' && args.id) {
+        return await apiRequest(`/api/library/styles/${encodeURIComponent(args.id)}`, { method: 'DELETE' });
+      }
+      throw new Error('Invalid manage_prompt_library arguments');
+    })
+);
+
+// 18. G6: Manage works collection, favorites & groups
+server.tool(
+  'manage_works_collection',
+  'Organize generated works: create/rename/delete groups, favorite works, or assign a work to a group.',
+  {
+    action: z.enum(['list', 'create_group', 'rename_group', 'delete_group', 'update_work']),
+    groupId: z.string().optional(),
+    jobId: z.string().optional(),
+    name: z.string().optional(),
+    favorite: z.boolean().optional(),
+    customName: z.string().optional(),
+    confirmPermanentDelete: z.boolean().optional(),
+  },
+  async (args) =>
+    trackedTool('manage_works_collection', { action: args.action, groupId: args.groupId, jobId: args.jobId }, async () => {
+      if (args.action === 'list') return await apiRequest('/api/library');
+      if (args.action === 'create_group' && args.name) {
+        return await apiRequest('/api/works/groups', { method: 'POST', body: JSON.stringify({ name: args.name }) });
+      }
+      if (args.action === 'rename_group' && args.groupId && args.name) {
+        return await apiRequest(`/api/works/groups/${encodeURIComponent(args.groupId)}`, { method: 'PATCH', body: JSON.stringify({ name: args.name }) });
+      }
+      if (args.action === 'delete_group' && args.groupId) {
+        if (!args.confirmPermanentDelete) return { blocked: true, message: '删除分组需要传入 confirmPermanentDelete=true' };
+        return await apiRequest(`/api/works/groups/${encodeURIComponent(args.groupId)}`, { method: 'DELETE' });
+      }
+      if (args.action === 'update_work' && args.jobId) {
+        return await apiRequest(`/api/works/${encodeURIComponent(args.jobId)}/meta`, {
+          method: 'PATCH',
+          body: JSON.stringify({ favorite: args.favorite, groupId: args.groupId, customName: args.customName }),
+        });
+      }
+      throw new Error('Invalid manage_works_collection arguments');
+    })
+);
+
+// 19. G6: Search 510k offline Danbooru multilingual tag dictionary
+server.tool(
+  'search_tag_dictionary',
+  'Search the installed 510,583-entry offline Danbooru multilingual tag dictionary by English tag or Chinese/Japanese/Korean translation.',
+  {
+    query: z.string().describe('Search keyword in English or CJK'),
+    limit: z.number().int().min(1).max(50).default(20),
+  },
+  async ({ query, limit }) =>
+    trackedTool('search_tag_dictionary', { query, limit }, async () => {
+      return await apiRequest(`/api/tagpacks/search?q=${encodeURIComponent(query)}&limit=${limit}`);
+    })
+);
+
 async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);

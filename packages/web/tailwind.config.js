@@ -5,7 +5,7 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['Microsoft YaHei UI', 'Segoe UI Variable', 'Segoe UI', 'PingFang SC', 'Noto Sans SC', 'sans-serif'],
+        sans: ['Noto Sans SC', 'Microsoft YaHei UI', 'PingFang SC', 'Segoe UI', 'sans-serif'],
         mono: ['Cascadia Code', 'JetBrains Mono', 'Consolas', 'ui-monospace', 'monospace'],
       },
       colors: {

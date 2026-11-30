@@ -127,9 +127,25 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [galleryLayout, setGalleryLayout] = useState<'list' | 'grid'>('list');
   const [showMetadata, setShowMetadata] = useState(false);
   const [compareMode, setCompareMode] = useState(false);
+  const [autoCompare, setAutoCompare] = useState<boolean>(() => localStorage.getItem('langbai.autoCompare') === '1');
   const [compareBId, setCompareBId] = useState<string | null>(null);
   const [lightboxJobId, setLightboxJobId] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const lastCompletedIdRef = useRef<string | null>(null);
+
+  // B4: Automatic comparison when a new image completes
+  useEffect(() => {
+    const withOutputs = jobs.filter((j) => j.status === 'completed' && j.outputs.length > 0);
+    const newest = withOutputs[0]?.id ?? null;
+    if (newest && newest !== lastCompletedIdRef.current) {
+      if (lastCompletedIdRef.current && autoCompare && withOutputs.length >= 2) {
+        setSelectedJobId(newest);
+        setCompareBId(withOutputs[1].id);
+        setCompareMode(true);
+      }
+      lastCompletedIdRef.current = newest;
+    }
+  }, [jobs, autoCompare]);
 
   // Resizable right gallery width (persisted!)
   const [galleryWidth, setGalleryWidth] = useState<number>(() => {
@@ -716,6 +732,25 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 参数详情
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => {
+                const next = !autoCompare;
+                setAutoCompare(next);
+                localStorage.setItem('langbai.autoCompare', next ? '1' : '0');
+                onToast(next ? '已开启自动对比：出新图时自动与上一张对比' : '已关闭自动对比');
+              }}
+              title="生成新图后自动与上一张进入左右滑块对比"
+              className={`rounded border px-2 py-1 text-xs inline-flex items-center gap-1 ${
+                autoCompare
+                  ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-300'
+                  : 'btn-secondary'
+              }`}
+            >
+              <Columns2 className="w-3 h-3" />
+              自动对比
+            </button>
 
             {jobs.filter((j) => j.outputs.length > 0).length >= 2 && (
               <button

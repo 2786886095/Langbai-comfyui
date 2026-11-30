@@ -91,9 +91,13 @@ export const ParamControl: React.FC<ParamControlProps> = ({
       {/* Control Input */}
       {(param.controlType === 'prompt' || param.controlType === 'negative-prompt') && (
         <PromptEditor
+          label=""
           value={String(param.value ?? '')}
           isNegative={param.controlType === 'negative-prompt'}
           onChange={(next) => onChange(param.id, next)}
+          onOpenCodex={() => window.dispatchEvent(new CustomEvent('langbai:navigate', { detail: 'library' }))}
+          onGoSettings={() => window.dispatchEvent(new CustomEvent('langbai:navigate', { detail: 'settings' }))}
+          onNotify={(msg) => window.dispatchEvent(new CustomEvent('langbai:toast', { detail: msg }))}
         />
       )}
 

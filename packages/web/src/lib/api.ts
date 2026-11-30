@@ -233,4 +233,181 @@ export const api = {
         description?: string;
       }>;
     }>(`/api/nodes?search=${encodeURIComponent(search)}&refresh=${refresh}`),
+
+  // ---- A1 / A2: Offline Multilingual Tag Pack ----
+  getTagPackStatus: () =>
+    req<{
+      active: 'zh-CN' | 'zh-TW' | 'ja-JP' | 'ko-KR' | null;
+      installed: Array<'zh-CN' | 'zh-TW' | 'ja-JP' | 'ko-KR'>;
+      sharedFromNovelAi: Array<'zh-CN' | 'zh-TW' | 'ja-JP' | 'ko-KR'>;
+      updatedAt: string;
+      totalCount: number;
+      manifest: Record<string, { count: number; size: number; file: string }>;
+      download: {
+        active: boolean;
+        language: string | null;
+        phase: string;
+        receivedBytes: number;
+        totalBytes: number;
+        progress: number;
+        error?: string;
+      };
+    }>('/api/tagpacks/status'),
+
+  activateTagPack: (language: 'zh-CN' | 'zh-TW' | 'ja-JP' | 'ko-KR') =>
+    req('/api/tagpacks/activate', { method: 'POST', body: JSON.stringify({ language }) }),
+
+  downloadTagPack: (language: 'zh-CN' | 'zh-TW' | 'ja-JP' | 'ko-KR') =>
+    req('/api/tagpacks/download', { method: 'POST', body: JSON.stringify({ language }) }),
+
+  searchTagPack: (q: string, limit = 20, category?: number) =>
+    req<{ rows: Array<{ tag: string; translated: string; category: number; count: number }> }>(
+      `/api/tagpacks/search?q=${encodeURIComponent(q)}&limit=${limit}${category !== undefined ? `&category=${category}` : ''}`,
+    ),
+
+  browseTagPack: (params: { category?: number | 'all'; q?: string; page?: number; pageSize?: number; sort?: 'popular' | 'alphabetical' }) => {
+    const qs = new URLSearchParams();
+    if (params.category !== undefined) qs.set('category', String(params.category));
+    if (params.q) qs.set('q', params.q);
+    if (params.page) qs.set('page', String(params.page));
+    if (params.pageSize) qs.set('pageSize', String(params.pageSize));
+    if (params.sort) qs.set('sort', params.sort);
+    return req<{ rows: Array<{ tag: string; translated: string; category: number; count: number }>; total: number; page: number; pageSize: number }>(
+      `/api/tagpacks/browse?${qs.toString()}`,
+    );
+  },
+
+  // ---- A6: Translate ----
+  translatePrompt: (payload: {
+    text: string;
+    provider?: 'google' | 'openai';
+    openaiBaseUrl?: string;
+    openaiApiKey?: string;
+    openaiModel?: string;
+  }) => req<{ translated: string; provider: string }>('/api/translate', { method: 'POST', body: JSON.stringify(payload) }),
+
+  // ---- A8: Prompt Codex ----
+  getCodex: () =>
+    req<{
+      generatedAt: string;
+      sourceSite: string;
+      source: 'cache' | 'live' | 'builtin';
+      books: Array<{ id: string; title: string; sourceUrl: string; adult: boolean }>;
+      entries: Array<{ id: string; bookId: string; section: string; category: string; title: string; prompt: string; adult: boolean; sourceUrl: string }>;
+    }>('/api/codex'),
+
+  updateCodex: () => req('/api/codex/update', { method: 'POST' }),
+
+  // ---- A5 / C1 / G6: Library ----
+  getLibrary: () =>
+    req<{
+      positivePresets: Array<{ id: string; name: string; category: string; prompt: string; updatedAt: string }>;
+      negativePresets: Array<{ id: string; name: string; category: string; prompt: string; updatedAt: string }>;
+      stylePresets: Array<{
+        id: string;
+        name: string;
+        modelFamily: string;
+        positive: string;
+        negative: string;
+        coverUrl?: string;
+        sampleUrls?: string[];
+        favorite: boolean;
+        updatedAt: string;
+      }>;
+      workGroups: Array<{ id: string; name: string; createdAt: string }>;
+      workMeta: Record<string, { favorite?: boolean; groupId?: string; customName?: string }>;
+      externalMcpServers: Array<{ id: string; name: string; transport: 'http' | 'sse' | 'stdio'; endpoint: string; enabled: boolean }>;
+    }>('/api/library'),
+
+  savePositivePreset: (item: { id?: string; name: string; category?: string; prompt: string }) =>
+    req('/api/library/positive', { method: 'POST', body: JSON.stringify(item) }),
+  deletePositivePreset: (id: string) => req(`/api/library/positive/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  saveNegativePreset: (item: { id?: string; name: string; category?: string; prompt: string }) =>
+    req('/api/library/negative', { method: 'POST', body: JSON.stringify(item) }),
+  deleteNegativePreset: (id: string) => req(`/api/library/negative/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  saveStylePreset: (item: {
+    id?: string;
+    name: string;
+    modelFamily?: string;
+    positive: string;
+    negative?: string;
+    coverUrl?: string;
+    favorite?: boolean;
+  }) => req('/api/library/styles', { method: 'POST', body: JSON.stringify(item) }),
+  deleteStylePreset: (id: string) => req(`/api/library/styles/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  createWorkGroup: (name: string) => req('/api/works/groups', { method: 'POST', body: JSON.stringify({ name }) }),
+  renameWorkGroup: (id: string, name: string) => req(`/api/works/groups/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
+  deleteWorkGroup: (id: string) => req(`/api/works/groups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  updateWorkMeta: (jobId: string, patch: { favorite?: boolean; groupId?: string; customName?: string }) =>
+    req(`/api/works/${encodeURIComponent(jobId)}/meta`, { method: 'PATCH', body: JSON.stringify(patch) }),
+
+  saveExternalMcp: (item: { id?: string; name: string; transport: 'http' | 'sse' | 'stdio'; endpoint: string; enabled: boolean }) =>
+    req('/api/mcp/external', { method: 'POST', body: JSON.stringify(item) }),
+  deleteExternalMcp: (id: string) => req(`/api/mcp/external/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  // ---- C3: Online Gallery ----
+  getGalleryConfig: () =>
+    req<{ assetBaseUrl: string; availableYears: number[]; availableMonths: string[] }>('/api/gallery/config'),
+
+  searchGallery: (params: { page?: number; pageSize?: number; q?: string; prompt?: string; sort?: 'new' | 'monthly'; timeRange?: string }) => {
+    const qs = new URLSearchParams();
+    if (params.page) qs.set('page', String(params.page));
+    if (params.pageSize) qs.set('pageSize', String(params.pageSize));
+    if (params.q) qs.set('q', params.q);
+    if (params.prompt) qs.set('prompt', params.prompt);
+    if (params.sort) qs.set('sort', params.sort);
+    if (params.timeRange) qs.set('timeRange', params.timeRange);
+    return req<{
+      page: number;
+      pageSize: number;
+      total: number;
+      items: Array<{
+        id: number;
+        userId: string;
+        title: string;
+        caption: string;
+        tags: string[];
+        createDate: string;
+        aiType: string;
+        totalView: number;
+        totalBookmarks: number;
+        imageCount: number;
+      }>;
+    }>(`/api/gallery/search?${qs.toString()}`);
+  },
+
+  getGalleryWork: (id: number) =>
+    req<{
+      work: {
+        id: number;
+        userId: string;
+        title: string;
+        caption: string;
+        tags: string[];
+        createDate: string;
+        aiType: string;
+        totalView: number;
+        totalBookmarks: number;
+        imageCount: number;
+      };
+      images: Array<{
+        id: number;
+        workId: number;
+        authorId: string;
+        imageType: string;
+        model: string;
+        fileName: string;
+        aiJson: unknown;
+        promptText: string;
+      }>;
+    }>(`/api/gallery/work/${id}`),
+
+  getGalleryCache: () => req<{ fileCount: number; totalBytes: number }>('/api/gallery/cache'),
+  clearGalleryCache: () => req<{ removedFiles: number }>('/api/gallery/cache', { method: 'DELETE' }),
+
+  // ---- G8: Diagnostics ----
+  getDiagnostics: () => req<Record<string, unknown>>('/api/diagnostics'),
 };

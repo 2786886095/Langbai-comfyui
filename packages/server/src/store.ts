@@ -58,6 +58,13 @@ const DEFAULT_INSTANCES: ComfyInstance[] = [
     status: 'offline',
   },
   {
+    id: 'inst-remote-default',
+    name: '远程 ComfyUI 服务器',
+    type: 'remote',
+    url: 'http://192.168.1.100:8188',
+    status: 'offline',
+  },
+  {
     id: 'inst-colab-a100',
     name: 'Google Colab Pro (A100)',
     type: 'colab',

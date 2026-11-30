@@ -12,6 +12,9 @@ import {
   Play,
   Sun,
   Moon,
+  Images,
+  Globe,
+  BookOpen,
 } from 'lucide-react';
 import type {
   ColabTelemetry,
@@ -29,10 +32,28 @@ import { ModelsView } from './components/ModelsView';
 import { InstancesView } from './components/InstancesView';
 import { PluginsView } from './components/PluginsView';
 import { McpHubView } from './components/McpHubView';
-import { SettingsView, type UiPreferences } from './components/SettingsView';
+import {
+  SettingsView,
+  type UiDensity,
+  type UiFontFamily,
+  type UiFontScale,
+  type UiFontWeight,
+} from './components/SettingsView';
+import { WorksView } from './components/WorksView';
+import { OnlineGalleryView } from './components/OnlineGalleryView';
+import { PromptLibraryView } from './components/PromptLibraryView';
+import { TaskTracker, type TrackedTask } from './components/TaskTracker';
+import { LightboxModal } from './components/LightboxModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
-type NavTab = 'studio' | 'workflows' | 'models' | 'instances' | 'plugins' | 'mcp' | 'settings';
+type NavTab = 'studio' | 'works' | 'gallery' | 'library' | 'workflows' | 'models' | 'instances' | 'plugins' | 'mcp' | 'settings';
+
+const SCALE_TO_PX: Record<UiFontScale, number> = {
+  sm: 15.2,
+  md: 16.8,
+  lg: 18.4,
+  xl: 20,
+};
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<WorkbenchSnapshot | null>(null);
@@ -45,21 +66,37 @@ export default function App() {
     const saved = localStorage.getItem('langbai-sound');
     return saved ? saved === 'on' : true;
   });
-  const [prefs, setPrefs] = useState<UiPreferences>(() => {
-    try {
-      const saved = localStorage.getItem('langbai-ui-prefs');
-      if (saved) return { fontWeight: 500, fontSize: 13, reducedMotion: false, ...JSON.parse(saved) };
-    } catch {
-      // ignore
-    }
-    return { fontWeight: 500, fontSize: 13, reducedMotion: false };
-  });
+  const [fontScale, setFontScale] = useState<UiFontScale>(
+    () => (localStorage.getItem('langbai-font-scale') as UiFontScale) || 'md',
+  );
+  const [fontWeight, setFontWeight] = useState<UiFontWeight>(
+    () => (localStorage.getItem('langbai-font-weight') as UiFontWeight) || '500',
+  );
+  const [fontFamily, setFontFamily] = useState<UiFontFamily>(
+    () => (localStorage.getItem('langbai-font-family') as UiFontFamily) || 'noto',
+  );
+  const [density, setDensity] = useState<UiDensity>(
+    () => (localStorage.getItem('langbai-density') as UiDensity) || 'comfortable',
+  );
+  const [animationsEnabled, setAnimationsEnabled] = useState<boolean>(
+    () => localStorage.getItem('langbai-animations') !== '0',
+  );
+  const [worksLightboxJobId, setWorksLightboxJobId] = useState<string | null>(null);
+  const [tagPackDownloadTask, setTagPackDownloadTask] = useState<TrackedTask | null>(null);
 
   useEffect(() => {
-    document.documentElement.style.setProperty('--ui-font-weight', String(prefs.fontWeight));
-    document.documentElement.style.setProperty('--ui-font-size', `${prefs.fontSize}px`);
-    localStorage.setItem('langbai-ui-prefs', JSON.stringify(prefs));
-  }, [prefs]);
+    const rootPx = SCALE_TO_PX[fontScale] ?? 16.8;
+    document.documentElement.style.setProperty('--ui-root-size', `${rootPx}px`);
+    document.documentElement.style.setProperty('--ui-font-weight', fontWeight);
+    document.documentElement.setAttribute('data-font-weight', fontWeight);
+    document.documentElement.setAttribute('data-font-family', fontFamily);
+    document.documentElement.setAttribute('data-density', density);
+    localStorage.setItem('langbai-font-scale', fontScale);
+    localStorage.setItem('langbai-font-weight', fontWeight);
+    localStorage.setItem('langbai-font-family', fontFamily);
+    localStorage.setItem('langbai-density', density);
+    localStorage.setItem('langbai-animations', animationsEnabled ? '1' : '0');
+  }, [fontScale, fontWeight, fontFamily, density, animationsEnabled]);
   const soundEnabledRef = useRef(soundEnabled);
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
@@ -106,7 +143,44 @@ export default function App() {
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    const onNavEvent = (e: Event) => {
+      const target = (e as CustomEvent<NavTab>).detail;
+      if (target) setNav(target);
+    };
+    const onToastEvent = (e: Event) => {
+      const msg = (e as CustomEvent<string>).detail;
+      if (msg) showToast(msg);
+    };
+    window.addEventListener('langbai:navigate', onNavEvent);
+    window.addEventListener('langbai:toast', onToastEvent);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('langbai:navigate', onNavEvent);
+      window.removeEventListener('langbai:toast', onToastEvent);
+    };
+  }, [showToast]);
+
+  // Poll tag-pack download status for global TaskTracker (G5)
+  useEffect(() => {
+    const check = () => {
+      void api.getTagPackStatus().then((st) => {
+        if (st.download.active) {
+          setTagPackDownloadTask({
+            id: `tagpack-${st.download.language}`,
+            kind: 'tagpack',
+            title: `离线词库下载 (${st.download.language})`,
+            detail: `${(st.download.receivedBytes / 1024 / 1024).toFixed(1)} / ${(st.download.totalBytes / 1024 / 1024).toFixed(1)} MB`,
+            progress: st.download.progress,
+            status: 'running',
+          });
+        } else {
+          setTagPackDownloadTask(null);
+        }
+      }).catch(() => {});
+    };
+    check();
+    const timer = window.setInterval(check, 2500);
+    return () => window.clearInterval(timer);
   }, []);
 
   // Exponential-backoff auto-reconnecting WebSocket for live telemetry, MCP sync, jobs & denoising preview
@@ -319,6 +393,9 @@ export default function App() {
     icon: React.ComponentType<{ className?: string }>;
   }> = [
     { id: 'studio', label: '创作台', icon: LayoutGrid },
+    { id: 'works', label: '作品收藏', icon: Images },
+    { id: 'gallery', label: '在线画廊', icon: Globe },
+    { id: 'library', label: '提示词库', icon: BookOpen },
     { id: 'workflows', label: '工作流库', icon: FolderKanban },
     { id: 'models', label: '模型库', icon: Box },
     { id: 'instances', label: '实例与 Colab', icon: Server },
@@ -326,8 +403,34 @@ export default function App() {
     { id: 'mcp', label: 'MCP 服务', icon: Bot },
   ];
 
+  // Aggregate live background tasks for G5 TaskTracker
+  const trackedTasks: TrackedTask[] = [];
+  for (const job of snapshot.jobs) {
+    if (job.status === 'running' || job.status === 'queued') {
+      trackedTasks.push({
+        id: job.id,
+        kind: 'generation',
+        title: job.workflowName,
+        detail: job.currentNodeTitle ? `节点：${job.currentNodeTitle}` : job.sweepLabel || '正在执行工作流',
+        progress: job.progress,
+        status: job.status,
+      });
+    }
+  }
+  if (tagPackDownloadTask) trackedTasks.push(tagPackDownloadTask);
+  if (snapshot.kernelTask && snapshot.kernelTask.status === 'running') {
+    trackedTasks.push({
+      id: 'kernel-task',
+      kind: 'other',
+      title: '本机 ComfyUI 内核维护',
+      detail: snapshot.kernelTask.logs[snapshot.kernelTask.logs.length - 1] || snapshot.kernelTask.action,
+      progress: snapshot.kernelTask.progress,
+      status: 'running',
+    });
+  }
+
   return (
-    <MotionConfig reducedMotion={prefs.reducedMotion ? 'always' : 'user'}>
+    <MotionConfig reducedMotion={animationsEnabled ? 'user' : 'always'}>
       <div className="min-h-screen flex flex-col">
         <TelemetryBar
           activeInstance={snapshot.activeInstance}
@@ -480,6 +583,81 @@ export default function App() {
               </ErrorBoundary>
             )}
 
+            {nav === 'works' && (
+              <ErrorBoundary scopeName="作品收藏">
+                <WorksView
+                  jobs={snapshot.jobs}
+                  onReuseJob={async (id) => {
+                    await api.reuseJob(id);
+                    await loadState();
+                    setNav('studio');
+                    showToast('已恢复该次生成的全部参数');
+                  }}
+                  onDeleteJob={async (id) => {
+                    await api.deleteJob(id);
+                    await loadState();
+                    showToast('已删除作品记录');
+                  }}
+                  onOpenLightbox={(id) => setWorksLightboxJobId(id)}
+                  onNotify={showToast}
+                />
+              </ErrorBoundary>
+            )}
+
+            {nav === 'gallery' && (
+              <ErrorBoundary scopeName="在线画廊">
+                <OnlineGalleryView
+                  onApplyParams={async (overrides) => {
+                    await applyLocalOverrides(overrides);
+                    setNav('studio');
+                  }}
+                  onNotify={showToast}
+                />
+              </ErrorBoundary>
+            )}
+
+            {nav === 'library' && (
+              <ErrorBoundary scopeName="提示词与画风库">
+                <PromptLibraryView
+                  onApplyPositive={(prompt, mode) => {
+                    const posParam = snapshot.compiledSchema.groups.prompt.find((p) => p.controlType === 'prompt');
+                    if (!posParam) { showToast('当前工作流未找到正面提示词参数'); return; }
+                    const cur = String(posParam.value ?? '').trim();
+                    const next = mode === 'replace' || !cur ? prompt : `${cur}, ${prompt}`;
+                    applyLocalOverrides({ [posParam.id]: next });
+                    setNav('studio');
+                    showToast('已应用正面提示词到创作台');
+                  }}
+                  onApplyNegative={(prompt, mode) => {
+                    const negParam = snapshot.compiledSchema.groups.prompt.find((p) => p.controlType === 'negative-prompt');
+                    if (!negParam) { showToast('当前工作流未找到负面提示词参数'); return; }
+                    const cur = String(negParam.value ?? '').trim();
+                    const next = mode === 'replace' || !cur ? prompt : `${cur}, ${prompt}`;
+                    applyLocalOverrides({ [negParam.id]: next });
+                    setNav('studio');
+                    showToast('已应用负面提示词到创作台');
+                  }}
+                  onApplyStyle={(positive, negative) => {
+                    const overrides: Record<string, unknown> = {};
+                    const posParam = snapshot.compiledSchema.groups.prompt.find((p) => p.controlType === 'prompt');
+                    const negParam = snapshot.compiledSchema.groups.prompt.find((p) => p.controlType === 'negative-prompt');
+                    if (posParam && positive) {
+                      const cur = String(posParam.value ?? '').trim();
+                      overrides[posParam.id] = cur ? `${cur}, ${positive}` : positive;
+                    }
+                    if (negParam && negative) {
+                      const cur = String(negParam.value ?? '').trim();
+                      overrides[negParam.id] = cur ? `${cur}, ${negative}` : negative;
+                    }
+                    applyLocalOverrides(overrides);
+                    setNav('studio');
+                    showToast('已将画风应用到当前工作流');
+                  }}
+                  onNotify={showToast}
+                />
+              </ErrorBoundary>
+            )}
+
             {nav === 'workflows' && (
               <ErrorBoundary scopeName="工作流库">
                 <WorkflowsView
@@ -538,21 +716,58 @@ export default function App() {
             {nav === 'settings' && (
               <ErrorBoundary scopeName="软件设置">
                 <SettingsView
-                  darkMode={darkMode}
+                  theme={darkMode ? 'dark' : 'light'}
+                  onSetTheme={(t) => setDarkMode(t === 'dark')}
+                  fontScale={fontScale}
+                  onSetFontScale={setFontScale}
+                  fontWeight={fontWeight}
+                  onSetFontWeight={setFontWeight}
+                  fontFamily={fontFamily}
+                  onSetFontFamily={setFontFamily}
+                  density={density}
+                  onSetDensity={setDensity}
+                  animationsEnabled={animationsEnabled}
+                  onSetAnimationsEnabled={setAnimationsEnabled}
                   soundEnabled={soundEnabled}
-                  prefs={prefs}
+                  onSetSoundEnabled={setSoundEnabled}
                   kernelSettings={snapshot.kernelSettings}
-                  onToggleTheme={setDarkMode}
-                  onToggleSound={setSoundEnabled}
-                  onChangePrefs={(patch) => setPrefs((p) => ({ ...p, ...patch }))}
-                  onRefreshState={loadState}
-                  onToast={showToast}
+                  onSaveKernelSettings={async (patch) => {
+                    await api.updateKernelSettings(patch);
+                    await loadState();
+                  }}
+                  onResetLayout={() => {
+                    localStorage.removeItem('langbai-sidebar-w');
+                    localStorage.removeItem('langbai-gallery-w');
+                    setFontScale('md');
+                    setFontWeight('500');
+                    setFontFamily('noto');
+                    setDensity('comfortable');
+                    setAnimationsEnabled(true);
+                  }}
+                  onNotify={showToast}
                 />
               </ErrorBoundary>
             )}
           </motion.div>
         </main>
       </div>
+
+      {/* G5: Global Floating TaskTracker */}
+      <TaskTracker tasks={trackedTasks} />
+
+      {/* B2: Independent Lightbox for WorksView */}
+      <LightboxModal
+        jobs={snapshot.jobs}
+        activeJobId={worksLightboxJobId}
+        onSelectJobId={setWorksLightboxJobId}
+        onClose={() => setWorksLightboxJobId(null)}
+        onReuseJob={async (id) => {
+          await api.reuseJob(id);
+          await loadState();
+          setNav('studio');
+          showToast('已恢复该次生成的全部参数');
+        }}
+      />
 
       {/* Command Palette (Ctrl+K) */}
       <AnimatePresence>

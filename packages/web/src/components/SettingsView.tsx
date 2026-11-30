@@ -1,322 +1,811 @@
-import React from 'react';
-import { motion } from 'framer-motion';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Palette,
   Volume2,
-  Globe,
   Keyboard,
-  Info,
+  Sliders,
+  Sparkles,
   RotateCcw,
   Sun,
   Moon,
-  Sparkles,
+  Check,
+  Upload,
+  Trash2,
+  BookOpen,
+  Download,
+  Loader2,
+  FileDown,
+  Languages,
+  Image as ImageIcon,
+  Copy,
 } from 'lucide-react';
 import type { KernelSettings } from '@langbai/core';
+import {
+  loadSoundConfig,
+  playCompletionChime,
+  saveSoundConfig,
+  type SoundConfig,
+  type SoundPreset,
+} from '../lib/completion-sound';
+import {
+  clearCustomTagPack,
+  getCustomTagPack,
+  importCustomTagPackFromText,
+} from '../lib/tag-dictionary';
 import { api } from '../lib/api';
-import { playCompletionChime } from '../lib/completion-sound';
-import { SearchableSelect } from './SearchableSelect';
 
-export interface UiPreferences {
-  fontWeight: 400 | 500 | 600;
-  fontSize: 12 | 13 | 14;
-  reducedMotion: boolean;
-}
+export type UiFontScale = 'sm' | 'md' | 'lg' | 'xl';
+export type UiFontWeight = '400' | '500' | '600';
+export type UiFontFamily = 'noto' | 'system' | 'rounded';
+export type UiDensity = 'comfortable' | 'compact';
 
-interface SettingsViewProps {
-  darkMode: boolean;
+interface Props {
+  theme: 'dark' | 'light';
+  onSetTheme: (theme: 'dark' | 'light') => void;
+  fontScale: UiFontScale;
+  onSetFontScale: (scale: UiFontScale) => void;
+  fontWeight: UiFontWeight;
+  onSetFontWeight: (weight: UiFontWeight) => void;
+  fontFamily: UiFontFamily;
+  onSetFontFamily: (family: UiFontFamily) => void;
+  density: UiDensity;
+  onSetDensity: (density: UiDensity) => void;
+  animationsEnabled: boolean;
+  onSetAnimationsEnabled: (enabled: boolean) => void;
   soundEnabled: boolean;
-  prefs: UiPreferences;
-  kernelSettings: KernelSettings;
-  onToggleTheme: (dark: boolean) => void;
-  onToggleSound: (enabled: boolean) => void;
-  onChangePrefs: (patch: Partial<UiPreferences>) => void;
-  onRefreshState: () => Promise<void>;
-  onToast: (msg: string) => void;
+  onSetSoundEnabled: (enabled: boolean) => void;
+  kernelSettings?: KernelSettings;
+  onSaveKernelSettings: (patch: Partial<KernelSettings>) => Promise<void>;
+  onResetLayout: () => void;
+  onNotify?: (msg: string) => void;
 }
 
-export const SettingsView: React.FC<SettingsViewProps> = ({
-  darkMode,
+const FONT_SCALE_OPTIONS: Array<{ id: UiFontScale; label: string; desc: string }> = [
+  { id: 'sm', label: '紧凑', desc: '95%' },
+  { id: 'md', label: '标准', desc: '105%' },
+  { id: 'lg', label: '大号 (推荐)', desc: '115%' },
+  { id: 'xl', label: '超大', desc: '125%' },
+];
+
+const FONT_WEIGHT_OPTIONS: Array<{ id: UiFontWeight; label: string }> = [
+  { id: '400', label: '常规 (400)' },
+  { id: '500', label: '舒适偏粗 (500)' },
+  { id: '600', label: '清晰加粗 (600)' },
+];
+
+const FONT_FAMILY_OPTIONS: Array<{ id: UiFontFamily; label: string }> = [
+  { id: 'noto', label: '思源黑体 (推荐)' },
+  { id: 'system', label: '系统微软雅黑' },
+  { id: 'rounded', label: '苹方 / 柔和黑体' },
+];
+
+const SOUND_PRESET_OPTIONS: Array<{ id: SoundPreset; label: string }> = [
+  { id: 'chime', label: '轻柔双音' },
+  { id: 'crystal', label: '清脆风铃' },
+  { id: 'soft-bell', label: '柔和铃声' },
+  { id: 'retro', label: '像素提示' },
+  { id: 'custom', label: '自定义音频' },
+];
+
+const TAG_LANG_LABELS: Record<'zh-CN' | 'zh-TW' | 'ja-JP' | 'ko-KR', string> = {
+  'zh-CN': '简体中文 (51万条)',
+  'zh-TW': '繁體中文 (51万条)',
+  'ja-JP': '日本語 (51万条)',
+  'ko-KR': '한국어 (51万条)',
+};
+
+export const SettingsView: React.FC<Props> = ({
+  theme,
+  onSetTheme,
+  fontScale,
+  onSetFontScale,
+  fontWeight,
+  onSetFontWeight,
+  fontFamily,
+  onSetFontFamily,
+  density,
+  onSetDensity,
+  animationsEnabled,
+  onSetAnimationsEnabled,
   soundEnabled,
-  prefs,
+  onSetSoundEnabled,
   kernelSettings,
-  onToggleTheme,
-  onToggleSound,
-  onChangePrefs,
-  onRefreshState,
-  onToast,
+  onSaveKernelSettings,
+  onResetLayout,
+  onNotify,
 }) => {
+  const [useCnMirror, setUseCnMirror] = useState(kernelSettings?.useCnMirror ?? true);
+  const [vramMode, setVramMode] = useState<KernelSettings['vramMode']>(kernelSettings?.vramMode || 'auto');
+  const [savingMirror, setSavingMirror] = useState(false);
+  const [customTagCount, setCustomTagCount] = useState(() => getCustomTagPack().length);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const audioFileRef = useRef<HTMLInputElement>(null);
+
+  // G4 Sound config
+  const [soundCfg, setSoundCfg] = useState<SoundConfig>(() => ({ ...loadSoundConfig(), enabled: soundEnabled }));
+
+  // A1 Offline 510k Tag Pack status
+  const [tagPackStatus, setTagPackStatus] = useState<Awaited<ReturnType<typeof api.getTagPackStatus>> | null>(null);
+  const [chosenPackLang, setChosenPackLang] = useState<'zh-CN' | 'zh-TW' | 'ja-JP' | 'ko-KR'>('zh-CN');
+
+  // A6 Translate settings (localStorage)
+  const [transProvider, setTransProvider] = useState<'google' | 'openai'>(() =>
+    (localStorage.getItem('langbai.translate.provider') as 'google' | 'openai') || 'google',
+  );
+  const [transBaseUrl, setTransBaseUrl] = useState(() => localStorage.getItem('langbai.translate.baseUrl') || '');
+  const [transApiKey, setTransApiKey] = useState(() => localStorage.getItem('langbai.translate.apiKey') || '');
+  const [transModel, setTransModel] = useState(() => localStorage.getItem('langbai.translate.model') || 'gpt-4o-mini');
+
+  // C3 Gallery cache
+  const [galleryCache, setGalleryCache] = useState<{ fileCount: number; totalBytes: number }>({ fileCount: 0, totalBytes: 0 });
+
+  // G8 Diagnostics
+  const [diagText, setDiagText] = useState<string>('');
+  const [loadingDiag, setLoadingDiag] = useState(false);
+
+  const refreshTagPack = async () => {
+    try {
+      const st = await api.getTagPackStatus();
+      setTagPackStatus(st);
+      if (st.active) setChosenPackLang(st.active);
+    } catch {
+      // ignore
+    }
+  };
+
+  const refreshGalleryCache = async () => {
+    try {
+      setGalleryCache(await api.getGalleryCache());
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    void refreshTagPack();
+    void refreshGalleryCache();
+  }, []);
+
+  useEffect(() => {
+    if (!tagPackStatus?.download.active) return;
+    const timer = setInterval(() => {
+      void refreshTagPack();
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [tagPackStatus?.download.active]);
+
+  const updateSound = (patch: Partial<SoundConfig>) => {
+    const next = { ...soundCfg, ...patch };
+    setSoundCfg(next);
+    saveSoundConfig(next);
+    if (patch.enabled !== undefined) onSetSoundEnabled(patch.enabled);
+  };
+
+  const handleUploadAudio = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 1.5 * 1024 * 1024) {
+      onNotify?.('音频文件请小于 1.5MB');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      updateSound({ preset: 'custom', customAudioDataUrl: dataUrl, customAudioName: file.name });
+      playCompletionChime({ preset: 'custom', customAudioDataUrl: dataUrl }, true);
+      onNotify?.(`已载入自定义提示音：${file.name}`);
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleSaveNetwork = async () => {
+    setSavingMirror(true);
+    try {
+      await onSaveKernelSettings({ useCnMirror, vramMode });
+      onNotify?.('已保存国内镜像加速与显存启动参数');
+    } finally {
+      setSavingMirror(false);
+    }
+  };
+
+  const handleSaveTranslate = () => {
+    localStorage.setItem('langbai.translate.provider', transProvider);
+    localStorage.setItem('langbai.translate.baseUrl', transBaseUrl.trim());
+    localStorage.setItem('langbai.translate.apiKey', transApiKey.trim());
+    localStorage.setItem('langbai.translate.model', transModel.trim() || 'gpt-4o-mini');
+    onNotify?.('翻译配置已保存');
+  };
+
+  const handleImportTags = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const count = importCustomTagPackFromText(file.name, text);
+      setCustomTagCount(count);
+      onNotify?.(count > 0 ? `成功导入 ${count.toLocaleString()} 条自定义词库` : '未识别到有效词条（支持 CSV 或 JSON）');
+    } catch {
+      onNotify?.('词库文件读取失败');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleDownloadTagPack = async () => {
+    try {
+      await api.downloadTagPack(chosenPackLang);
+      onNotify?.(`已开始下载 ${TAG_LANG_LABELS[chosenPackLang]} 离线词库，支持断点续传`);
+      await refreshTagPack();
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : '词库下载启动失败');
+    }
+  };
+
+  const handleActivateTagPack = async () => {
+    try {
+      const st = await api.activateTagPack(chosenPackLang);
+      setTagPackStatus(st as typeof tagPackStatus);
+      onNotify?.(`已启用离线词库：${TAG_LANG_LABELS[chosenPackLang]}`);
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : '词库切换失败');
+    }
+  };
+
+  const handleLoadDiagnostics = async () => {
+    setLoadingDiag(true);
+    try {
+      const data = await api.getDiagnostics();
+      setDiagText(JSON.stringify(data, null, 2));
+    } catch {
+      onNotify?.('获取诊断报告失败');
+    } finally {
+      setLoadingDiag(false);
+    }
+  };
+
+  const handleExportDiagnostics = async () => {
+    const data = await api.getDiagnostics();
+    const json = JSON.stringify(data, null, 2);
+    setDiagText(json);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `langbai-comfyui-diagnostics-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onNotify?.('诊断日志已导出为 JSON');
+  };
+
+  const isChosenInstalled = tagPackStatus?.installed.includes(chosenPackLang) ?? false;
+  const isChosenShared = tagPackStatus?.sharedFromNovelAi.includes(chosenPackLang) ?? false;
+
   return (
-    <div className="max-w-4xl mx-auto space-y-5 pb-8">
-      <div>
-        <h2 className="text-base font-semibold">软件设置</h2>
-        <p className="text-xs text-zinc-500 dark:text-[#9AA1B2] mt-0.5">
-          自定义工作台的外观、字体粗细、交互动效、提示音、镜像源与快捷键偏好
-        </p>
-      </div>
-
-      {/* 1. Appearance, Typography & Motion */}
-      <section className="studio-card p-5 space-y-4">
-        <div className="flex items-center gap-2 text-sm font-semibold pb-2 border-b">
-          <Palette className="w-4 h-4 text-blue-500" />
-          外观、字体与交互动画
+    <div className="h-full overflow-y-auto bg-canvas">
+      <div className="max-w-3xl mx-auto px-6 py-6 space-y-5">
+        <div>
+          <h1 className="text-lg font-bold text-ink-primary">软件设置</h1>
+          <p className="text-xs text-ink-muted mt-0.5">
+            外观排版、51 万条离线 Danbooru 词库、提示音、翻译引擎、画廊缓存与系统诊断
+          </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-          {/* Theme */}
-          <div className="space-y-1.5">
-            <div className="font-semibold">界面主题</div>
-            <div className="grid grid-cols-2 gap-2">
-              <motion.button
-                whileTap={{ scale: 0.97 }}
-                type="button"
-                onClick={() => onToggleTheme(true)}
-                className={`rounded-md border py-2 px-3 inline-flex items-center justify-center gap-2 transition-colors ${
-                  darkMode
-                    ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-300 font-semibold'
-                    : 'btn-secondary'
-                }`}
-              >
-                <Moon className="w-3.5 h-3.5" /> 深色护眼
-              </motion.button>
-              <motion.button
-                whileTap={{ scale: 0.97 }}
-                type="button"
-                onClick={() => onToggleTheme(false)}
-                className={`rounded-md border py-2 px-3 inline-flex items-center justify-center gap-2 transition-colors ${
-                  !darkMode
-                    ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-300 font-semibold'
-                    : 'btn-secondary'
-                }`}
-              >
-                <Sun className="w-3.5 h-3.5" /> 浅色画廊
-              </motion.button>
-            </div>
+        {/* G2: 外观、字体与交互动画 */}
+        <section className="rounded-xl bg-panel border border-border-subtle p-5 space-y-4">
+          <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
+            <Palette className="w-4 h-4 text-accent" />
+            <span>外观、字体排版与动效</span>
           </div>
 
-          {/* Font Weight */}
-          <div className="space-y-1.5">
-            <div className="font-semibold">界面字体粗细</div>
-            <div className="grid grid-cols-3 gap-2">
-              {(
-                [
-                  { value: 400, label: '常规' },
-                  { value: 500, label: '舒适 (推荐)' },
-                  { value: 600, label: '清晰加粗' },
-                ] as const
-              ).map((opt) => (
-                <motion.button
-                  key={opt.value}
-                  whileTap={{ scale: 0.97 }}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <label className="text-xs font-medium text-ink-secondary">界面主题</label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
                   type="button"
-                  onClick={() => onChangePrefs({ fontWeight: opt.value })}
-                  className={`rounded-md border py-2 px-2 transition-colors ${
-                    prefs.fontWeight === opt.value
-                      ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-300 font-semibold'
-                      : 'btn-secondary'
+                  onClick={() => { onSetTheme('dark'); onNotify?.('已切换为深色护眼主题'); }}
+                  className={`flex items-center justify-center gap-2 px-3 py-2 rounded-lg border text-xs font-medium transition-all ${
+                    theme === 'dark' ? 'bg-accent/15 border-accent text-accent' : 'bg-surface-subtle border-border-subtle text-ink-secondary hover:text-ink-primary'
                   }`}
                 >
-                  {opt.label}
-                </motion.button>
-              ))}
-            </div>
-          </div>
-
-          {/* Font Size */}
-          <div className="space-y-1.5">
-            <div className="font-semibold">全局字号</div>
-            <div className="grid grid-cols-3 gap-2">
-              {(
-                [
-                  { value: 12, label: '紧凑 (12px)' },
-                  { value: 13, label: '标准 (13px)' },
-                  { value: 14, label: '大号 (14px)' },
-                ] as const
-              ).map((opt) => (
-                <motion.button
-                  key={opt.value}
-                  whileTap={{ scale: 0.97 }}
+                  <Moon className="w-3.5 h-3.5" />
+                  深色护眼
+                </button>
+                <button
                   type="button"
-                  onClick={() => onChangePrefs({ fontSize: opt.value })}
-                  className={`rounded-md border py-2 px-2 transition-colors ${
-                    prefs.fontSize === opt.value
-                      ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-300 font-semibold'
-                      : 'btn-secondary'
+                  onClick={() => { onSetTheme('light'); onNotify?.('已切换为浅色画廊主题'); }}
+                  className={`flex items-center justify-center gap-2 px-3 py-2 rounded-lg border text-xs font-medium transition-all ${
+                    theme === 'light' ? 'bg-accent/15 border-accent text-accent' : 'bg-surface-subtle border-border-subtle text-ink-secondary hover:text-ink-primary'
                   }`}
                 >
-                  {opt.label}
-                </motion.button>
-              ))}
+                  <Sun className="w-3.5 h-3.5" />
+                  浅色画廊
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-xs font-medium text-ink-secondary">界面密度 & 动效</label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => { onSetDensity(density === 'comfortable' ? 'compact' : 'comfortable'); onNotify?.(density === 'comfortable' ? '已切换为紧凑密度' : '已切换为标准密度'); }}
+                  className="px-3 py-2 rounded-lg border border-border-subtle bg-surface-subtle hover:bg-surface-hover text-xs font-medium text-ink-primary transition-all"
+                >
+                  密度：{density === 'comfortable' ? '标准舒展' : '紧凑高效'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { onSetAnimationsEnabled(!animationsEnabled); onNotify?.(!animationsEnabled ? '已开启流畅弹簧动效' : '已切换为精简动效'); }}
+                  className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition-all ${
+                    animationsEnabled ? 'bg-accent/15 border-accent text-accent' : 'bg-surface-subtle border-border-subtle text-ink-secondary'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {animationsEnabled ? '流畅动效' : '精简动效'}
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-2 md:col-span-2">
+              <label className="text-xs font-medium text-ink-secondary">字体族</label>
+              <div className="grid grid-cols-3 gap-2">
+                {FONT_FAMILY_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => { onSetFontFamily(opt.id); onNotify?.(`字体族已切换为 ${opt.label}`); }}
+                    className={`px-2.5 py-2 rounded-lg border text-xs font-medium transition-all ${
+                      fontFamily === opt.id ? 'bg-accent/15 border-accent text-accent' : 'bg-surface-subtle border-border-subtle text-ink-secondary hover:text-ink-primary'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-xs font-medium text-ink-secondary">全局字号缩放</label>
+              <div className="grid grid-cols-4 gap-1.5">
+                {FONT_SCALE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => { onSetFontScale(opt.id); onNotify?.(`全局字号已调整为 ${opt.label} (${opt.desc})`); }}
+                    className={`px-2 py-2 rounded-lg border text-xs font-medium transition-all ${
+                      fontScale === opt.id ? 'bg-accent/15 border-accent text-accent' : 'bg-surface-subtle border-border-subtle text-ink-secondary hover:text-ink-primary'
+                    }`}
+                  >
+                    {opt.desc}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-xs font-medium text-ink-secondary">界面字体粗细</label>
+              <div className="grid grid-cols-3 gap-1.5">
+                {FONT_WEIGHT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => { onSetFontWeight(opt.id); onNotify?.(`界面字重已调整为 ${opt.label}`); }}
+                    className={`px-2 py-2 rounded-lg border text-xs font-medium transition-all ${
+                      fontWeight === opt.id ? 'bg-accent/15 border-accent text-accent' : 'bg-surface-subtle border-border-subtle text-ink-secondary hover:text-ink-primary'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
-          {/* Motion */}
-          <div className="space-y-1.5">
-            <div className="font-semibold">交互动画效果</div>
-            <div className="grid grid-cols-2 gap-2">
-              <motion.button
-                whileTap={{ scale: 0.97 }}
-                type="button"
-                onClick={() => onChangePrefs({ reducedMotion: false })}
-                className={`rounded-md border py-2 px-3 inline-flex items-center justify-center gap-1.5 transition-colors ${
-                  !prefs.reducedMotion
-                    ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-300 font-semibold'
-                    : 'btn-secondary'
-                }`}
-              >
-                <Sparkles className="w-3.5 h-3.5" /> 流畅弹簧动效
-              </motion.button>
-              <motion.button
-                whileTap={{ scale: 0.97 }}
-                type="button"
-                onClick={() => onChangePrefs({ reducedMotion: true })}
-                className={`rounded-md border py-2 px-3 transition-colors ${
-                  prefs.reducedMotion
-                    ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-300 font-semibold'
-                    : 'btn-secondary'
-                }`}
-              >
-                精简减弱动效
-              </motion.button>
-            </div>
+          <div className="rounded-lg bg-surface-subtle border border-border-subtle px-4 py-3 text-xs text-ink-secondary flex flex-wrap items-center justify-between gap-2">
+            <span>
+              排版预览：当前正文字体清晰饱满，适合长时间查看 <span className="font-mono text-ink-primary">ComfyUI</span> 参数与中文标签。
+            </span>
+            <span className="text-[11px] font-mono text-accent">
+              {FONT_FAMILY_OPTIONS.find((f) => f.id === fontFamily)?.label} · {FONT_SCALE_OPTIONS.find((o) => o.id === fontScale)?.desc} · Weight {fontWeight}
+            </span>
           </div>
-        </div>
-      </section>
+        </section>
 
-      {/* 2. Sound & Generation */}
-      <section className="studio-card p-5 space-y-4">
-        <div className="flex items-center gap-2 text-sm font-semibold pb-2 border-b">
-          <Volume2 className="w-4 h-4 text-emerald-500" />
-          生成提示音与批量保护
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div>
-            <div className="font-semibold">生图完成提示音</div>
-            <div className="text-zinc-500 dark:text-[#9AA1B2] mt-0.5">
-              出图结束时播放轻柔双音提示，切到其他窗口也能第一时间知道
+        {/* A1: 离线多语 Danbooru 大词库 + 自定义 CSV/JSON 导入 */}
+        <section className="rounded-xl bg-panel border border-border-subtle p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
+              <BookOpen className="w-4 h-4 text-accent" />
+              <span>离线多语 Danbooru 大词库（510,583 条）</span>
             </div>
+            {tagPackStatus?.active ? (
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 font-medium">
+                已启用：{TAG_LANG_LABELS[tagPackStatus.active]}
+              </span>
+            ) : (
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500 font-medium">
+                未安装离线词库
+              </span>
+            )}
           </div>
-          <div className="flex items-center gap-2">
-            <motion.button
-              whileTap={{ scale: 0.96 }}
-              type="button"
-              onClick={() => playCompletionChime()}
-              className="btn-secondary rounded-md px-3 py-1.5 text-xs"
+
+          <p className="text-xs text-ink-muted leading-relaxed">
+            支持一键下载并校验完整的 51 万条多语 Danbooru SQLite 离线词库（支持断点续传）；如果本机已安装过 NovelAI 工作台，会自动复用其词库无需重复下载。
+          </p>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={chosenPackLang}
+              onChange={(e) => setChosenPackLang(e.target.value as 'zh-CN' | 'zh-TW' | 'ja-JP' | 'ko-KR')}
+              className="px-3 py-1.5 rounded-lg bg-surface-subtle border border-border-subtle text-xs text-ink-primary focus:outline-none focus:border-accent"
             >
-              试听提示音
-            </motion.button>
+              {(Object.keys(TAG_LANG_LABELS) as Array<'zh-CN' | 'zh-TW' | 'ja-JP' | 'ko-KR'>).map((lang) => (
+                <option key={lang} value={lang}>
+                  {TAG_LANG_LABELS[lang]}
+                  {tagPackStatus?.installed.includes(lang) ? '（已就绪）' : ''}
+                </option>
+              ))}
+            </select>
+
+            {isChosenInstalled ? (
+              <button
+                type="button"
+                onClick={handleActivateTagPack}
+                className="px-3.5 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium"
+              >
+                {tagPackStatus?.active === chosenPackLang ? '当前已启用' : '切换启用此词库'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={tagPackStatus?.download.active}
+                onClick={handleDownloadTagPack}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs font-medium"
+              >
+                {tagPackStatus?.download.active ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                {tagPackStatus?.download.active ? `下载中 ${tagPackStatus.download.progress}%` : '下载并启用 (~44 MB)'}
+              </button>
+            )}
+
+            {isChosenShared && (
+              <span className="text-[11px] text-emerald-500">已自动复用本机 NovelAI 工作台词库</span>
+            )}
+          </div>
+
+          {tagPackStatus?.download.active && (
+            <div className="space-y-1">
+              <div className="flex justify-between text-[11px] text-ink-muted font-mono">
+                <span>
+                  阶段：{tagPackStatus.download.phase === 'downloading' ? '下载中' : tagPackStatus.download.phase === 'verifying' ? 'SHA-256 校验中' : '解压中'}
+                </span>
+                <span>
+                  {(tagPackStatus.download.receivedBytes / 1024 / 1024).toFixed(1)} / {(tagPackStatus.download.totalBytes / 1024 / 1024).toFixed(1)} MB ({tagPackStatus.download.progress}%)
+                </span>
+              </div>
+              <div className="h-1.5 rounded-full bg-surface-subtle overflow-hidden">
+                <div className="h-full bg-accent transition-all duration-300" style={{ width: `${tagPackStatus.download.progress}%` }} />
+              </div>
+            </div>
+          )}
+
+          {tagPackStatus?.download.phase === 'error' && tagPackStatus.download.error && (
+            <div className="text-xs text-rose-500 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-2">
+              {tagPackStatus.download.error}（已保留断点进度，再次点击下载可续传）
+            </div>
+          )}
+
+          <div className="pt-2 border-t border-border-subtle flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-ink-muted">
+              额外自定义 CSV / JSON 词库：{customTagCount > 0 ? `已导入 ${customTagCount.toLocaleString()} 条` : '未导入'}
+            </span>
+            <div className="flex items-center gap-2">
+              <input ref={fileRef} type="file" accept=".csv,.txt,.json" className="hidden" onChange={handleImportTags} />
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-subtle hover:bg-surface-hover border border-border-subtle text-xs font-medium text-ink-primary"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                导入 CSV / JSON
+              </button>
+              {customTagCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => { clearCustomTagPack(); setCustomTagCount(0); onNotify?.('已清空自定义词库'); }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-surface-subtle hover:bg-rose-500/15 hover:text-rose-500 border border-border-subtle text-xs text-ink-secondary"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  清空
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+
+        {/* G4: 完成提示音进阶设置 */}
+        <section className="rounded-xl bg-panel border border-border-subtle p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
+              <Volume2 className="w-4 h-4 text-emerald-500" />
+              <span>生成完成提示音</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => { playCompletionChime(soundCfg, true); onNotify?.('已播放当前提示音'); }}
+                className="px-3 py-1.5 rounded-lg bg-surface-subtle hover:bg-surface-hover border border-border-subtle text-xs text-ink-secondary"
+              >
+                试听
+              </button>
+              <button
+                type="button"
+                onClick={() => { updateSound({ enabled: !soundCfg.enabled }); onNotify?.(!soundCfg.enabled ? '已开启完成提示音' : '已静音'); }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                  soundCfg.enabled ? 'bg-accent text-white' : 'bg-surface-subtle border border-border-subtle text-ink-muted'
+                }`}
+              >
+                {soundCfg.enabled ? '已开启' : '已关闭'}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+            {SOUND_PRESET_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  if (opt.id === 'custom' && !soundCfg.customAudioDataUrl) {
+                    audioFileRef.current?.click();
+                    return;
+                  }
+                  updateSound({ preset: opt.id });
+                  playCompletionChime({ ...soundCfg, preset: opt.id }, true);
+                }}
+                className={`px-2 py-1.5 rounded-lg border text-xs font-medium transition-all ${
+                  soundCfg.preset === opt.id ? 'bg-accent/15 border-accent text-accent' : 'bg-surface-subtle border-border-subtle text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
+            <div className="flex items-center gap-3 flex-1 min-w-[200px]">
+              <span className="text-xs text-ink-secondary shrink-0">音量 {Math.round(soundCfg.volume * 100)}%</span>
+              <input
+                type="range"
+                min={0.05}
+                max={1}
+                step={0.05}
+                value={soundCfg.volume}
+                onChange={(e) => updateSound({ volume: Number(e.target.value) })}
+                className="flex-1 accent-accent"
+              />
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
+              <input
+                type="checkbox"
+                checked={soundCfg.backgroundOnly}
+                onChange={(e) => updateSound({ backgroundOnly: e.target.checked })}
+                className="rounded border-border-subtle"
+              />
+              仅窗口在后台时播放
+            </label>
+
+            <input ref={audioFileRef} type="file" accept="audio/*" className="hidden" onChange={handleUploadAudio} />
             <button
               type="button"
-              onClick={() => onToggleSound(!soundEnabled)}
-              className={`rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-                soundEnabled ? 'btn-primary' : 'btn-secondary'
-              }`}
+              onClick={() => audioFileRef.current?.click()}
+              className="px-2.5 py-1 rounded-lg bg-surface-subtle hover:bg-surface-hover border border-border-subtle text-xs text-ink-secondary"
             >
-              {soundEnabled ? '已开启' : '已静音'}
+              {soundCfg.customAudioName ? `更换音频 (${soundCfg.customAudioName})` : '上传自定义音频'}
             </button>
           </div>
-        </div>
-      </section>
+        </section>
 
-      {/* 3. Network, Mirrors & Local Kernel Defaults */}
-      <section className="studio-card p-5 space-y-4">
-        <div className="flex items-center gap-2 text-sm font-semibold pb-2 border-b">
-          <Globe className="w-4 h-4 text-amber-500" />
-          网络镜像与本机默认启动参数
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-          <label className="space-y-1.5">
-            <span className="font-semibold">HuggingFace 镜像地址</span>
-            <input
-              type="url"
-              defaultValue={kernelSettings.hfMirrorUrl}
-              onBlur={async (e) => {
-                if (e.target.value.trim() === kernelSettings.hfMirrorUrl) return;
-                await api.updateKernelSettings({ hfMirrorUrl: e.target.value.trim() });
-                await onRefreshState();
-                onToast('已保存镜像地址');
-              }}
-              className="w-full rounded-md border bg-zinc-50 dark:bg-obsidian-850 px-3 py-1.5 font-mono"
-            />
-          </label>
-
-          <div className="space-y-1.5">
-            <span className="font-semibold">默认显存优化模式</span>
-            <SearchableSelect
-              value={kernelSettings.vramMode}
-              options={[
-                { value: 'auto', label: '自动 (Default)' },
-                { value: 'highvram', label: '--highvram (24G+)' },
-                { value: 'normalvram', label: '--normalvram (12-16G)' },
-                { value: 'medvram', label: '--medvram (8-12G)' },
-                { value: 'lowvram', label: '--lowvram (6-8G 省显存)' },
-              ]}
-              onChange={async (v) => {
-                await api.updateKernelSettings({ vramMode: v as KernelSettings['vramMode'] });
-                await onRefreshState();
-                onToast('已更新默认显存模式');
-              }}
-              allowCustom={false}
-              searchable={false}
-            />
-          </div>
-        </div>
-      </section>
-
-      {/* 4. Shortcuts & Reset Layout */}
-      <section className="studio-card p-5 space-y-4">
-        <div className="flex items-center justify-between pb-2 border-b">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <Keyboard className="w-4 h-4 text-blue-500" />
-            常用快捷键与布局重置
-          </div>
-          <motion.button
-            whileTap={{ scale: 0.96 }}
-            type="button"
-            onClick={() => {
-              localStorage.removeItem('langbai-sidebar-w');
-              localStorage.removeItem('langbai-gallery-w');
-              onChangePrefs({ fontWeight: 500, fontSize: 13, reducedMotion: false });
-              onToast('已重置面板宽度与默认排版设置');
-            }}
-            className="btn-secondary rounded-md px-3 py-1.5 text-xs inline-flex items-center gap-1.5"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            恢复默认布局
-          </motion.button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-          {[
-            ['Ctrl + Enter', '立即运行当前工作流'],
-            ['Ctrl + K', '打开全局快捷指令面板'],
-            ['Ctrl + ↑ / ↓', '调节提示词中选中词条的权重'],
-            ['Ctrl + 滚轮', '缩放画布视图（双击切换 100%/150%）'],
-            ['← / → / Esc', '独立大图 Lightbox 翻页与关闭'],
-            ['Ctrl + Z', '遮罩画板撤销上一笔'],
-          ].map(([key, desc]) => (
-            <div
-              key={key}
-              className="flex items-center justify-between rounded-md border bg-zinc-50 dark:bg-obsidian-850 px-3 py-2"
-            >
-              <span className="text-zinc-600 dark:text-[#C2C7D4]">{desc}</span>
-              <kbd className="rounded border bg-white dark:bg-obsidian-900 px-2 py-0.5 font-mono text-[11px]">
-                {key}
-              </kbd>
+        {/* A6: 提示词翻译设置 */}
+        <section className="rounded-xl bg-panel border border-border-subtle p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
+              <Languages className="w-4 h-4 text-accent" />
+              <span>提示词翻译引擎</span>
             </div>
-          ))}
-        </div>
-      </section>
+            <button
+              type="button"
+              onClick={handleSaveTranslate}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium"
+            >
+              <Check className="w-3.5 h-3.5" />
+              保存翻译配置
+            </button>
+          </div>
 
-      {/* 5. About */}
-      <section className="studio-card p-4 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 dark:text-[#9AA1B2]">
-        <div className="flex items-center gap-2">
-          <Info className="w-4 h-4" />
-          <span>Langbai ComfyUI Workbench v1.0.0 · MIT Open Source</span>
-        </div>
-        <span className="font-mono">github.com/2786886095/Langbai-comfyui</span>
-      </section>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setTransProvider('google')}
+              className={`px-3 py-2 rounded-lg border text-xs font-medium ${
+                transProvider === 'google' ? 'bg-accent/15 border-accent text-accent' : 'bg-surface-subtle border-border-subtle text-ink-secondary'
+              }`}
+            >
+              Google 翻译（免配置）
+            </button>
+            <button
+              type="button"
+              onClick={() => setTransProvider('openai')}
+              className={`px-3 py-2 rounded-lg border text-xs font-medium ${
+                transProvider === 'openai' ? 'bg-accent/15 border-accent text-accent' : 'bg-surface-subtle border-border-subtle text-ink-secondary'
+              }`}
+            >
+              自定义 OpenAI 兼容模型 API
+            </button>
+          </div>
+
+          {transProvider === 'openai' && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 pt-1">
+              <input
+                value={transBaseUrl}
+                onChange={(e) => setTransBaseUrl(e.target.value)}
+                placeholder="Base URL (如 https://api.openai.com/v1)"
+                className="px-3 py-1.5 rounded-lg bg-surface-subtle border border-border-subtle text-xs text-ink-primary font-mono"
+              />
+              <input
+                type="password"
+                value={transApiKey}
+                onChange={(e) => setTransApiKey(e.target.value)}
+                placeholder="API Key"
+                className="px-3 py-1.5 rounded-lg bg-surface-subtle border border-border-subtle text-xs text-ink-primary font-mono"
+              />
+              <input
+                value={transModel}
+                onChange={(e) => setTransModel(e.target.value)}
+                placeholder="模型名 (如 gpt-4o-mini)"
+                className="px-3 py-1.5 rounded-lg bg-surface-subtle border border-border-subtle text-xs text-ink-primary font-mono"
+              />
+            </div>
+          )}
+        </section>
+
+        {/* 网络镜像、画廊缓存与本机启动参数 */}
+        <section className="rounded-xl bg-panel border border-border-subtle p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
+              <Sliders className="w-4 h-4 text-amber-500" />
+              <span>网络镜像、显存参数与画廊缓存</span>
+            </div>
+            <button
+              type="button"
+              disabled={savingMirror}
+              onClick={handleSaveNetwork}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs font-medium"
+            >
+              <Check className="w-3.5 h-3.5" />
+              {savingMirror ? '保存中...' : '保存参数'}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-ink-secondary">国内镜像加速 (HF-Mirror / 清华 PyPI)</label>
+              <button
+                type="button"
+                onClick={() => setUseCnMirror((v) => !v)}
+                className={`w-full px-3 py-2 rounded-lg border text-xs font-medium text-left transition-all ${
+                  useCnMirror ? 'bg-accent/15 border-accent text-accent' : 'bg-surface-subtle border-border-subtle text-ink-secondary'
+                }`}
+              >
+                {useCnMirror ? '已开启国内镜像加速 (hf-mirror.com)' : '已关闭（使用官方直连源）'}
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-ink-secondary">默认显存优化模式</label>
+              <select
+                value={vramMode}
+                onChange={(e) => setVramMode(e.target.value as KernelSettings['vramMode'])}
+                className="w-full px-3 py-2 rounded-lg bg-surface-subtle border border-border-subtle text-xs text-ink-primary focus:outline-none focus:border-accent"
+              >
+                <option value="auto">自动 (Default)</option>
+                <option value="highvram">高显存常驻 (--highvram)</option>
+                <option value="normalvram">标准显存 (--normalvram)</option>
+                <option value="medvram">中显存优化 (--medvram)</option>
+                <option value="lowvram">低显存省内存 (--lowvram)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-border-subtle flex items-center justify-between text-xs">
+            <div className="flex items-center gap-2 text-ink-secondary">
+              <ImageIcon className="w-3.5 h-3.5 text-ink-muted" />
+              <span>
+                在线画廊本地图片缓存：{galleryCache.fileCount} 张（{(galleryCache.totalBytes / 1024 / 1024).toFixed(2)} MB）
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                const r = await api.clearGalleryCache();
+                await refreshGalleryCache();
+                onNotify?.(`已清理 ${r.removedFiles} 张画廊缓存图片`);
+              }}
+              className="px-2.5 py-1 rounded-lg bg-surface-subtle hover:bg-rose-500/15 hover:text-rose-500 border border-border-subtle text-xs text-ink-secondary"
+            >
+              清理画廊缓存
+            </button>
+          </div>
+        </section>
+
+        {/* G8: 系统诊断日志与快捷键 */}
+        <section className="rounded-xl bg-panel border border-border-subtle p-5 space-y-3">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
+              <Keyboard className="w-4 h-4 text-accent" />
+              <span>诊断报告、快捷键与布局重置</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={loadingDiag}
+                onClick={handleLoadDiagnostics}
+                className="px-2.5 py-1.5 rounded-lg bg-surface-subtle hover:bg-surface-hover border border-border-subtle text-xs text-ink-secondary"
+              >
+                {loadingDiag ? '采集中...' : '查看诊断信息'}
+              </button>
+              <button
+                type="button"
+                onClick={handleExportDiagnostics}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-surface-subtle hover:bg-surface-hover border border-border-subtle text-xs text-ink-primary"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                导出诊断 JSON
+              </button>
+              <button
+                type="button"
+                onClick={() => { onResetLayout(); onNotify?.('已恢复默认三栏布局与设置'); }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-surface-subtle hover:bg-surface-hover border border-border-subtle text-xs text-ink-secondary"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                恢复默认布局
+              </button>
+            </div>
+          </div>
+
+          {diagText && (
+            <div className="relative">
+              <pre className="max-h-48 overflow-auto p-3 rounded-lg bg-surface-subtle border border-border-subtle text-[11px] font-mono text-ink-secondary">
+                {diagText}
+              </pre>
+              <button
+                type="button"
+                onClick={() => { navigator.clipboard.writeText(diagText); onNotify?.('诊断信息已复制'); }}
+                className="absolute top-2 right-2 p-1.5 rounded bg-panel border border-border-subtle text-ink-muted hover:text-ink-primary"
+                title="复制诊断信息"
+              >
+                <Copy className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+            {[
+              ['立即运行当前工作流', 'Ctrl + Enter'],
+              ['打开全局快捷指令面板', 'Ctrl + K'],
+              ['调节提示词中选中词条权重', 'Ctrl + ↑ / ↓'],
+              ['画布独立看图左右翻页', '← / →'],
+            ].map(([desc, key]) => (
+              <div key={desc} className="flex items-center justify-between px-3 py-2 rounded-lg bg-surface-subtle border border-border-subtle/70">
+                <span className="text-ink-secondary">{desc}</span>
+                <kbd className="px-2 py-0.5 rounded bg-panel border border-border-subtle font-mono text-[11px] text-ink-primary">{key}</kbd>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
     </div>
   );
 };

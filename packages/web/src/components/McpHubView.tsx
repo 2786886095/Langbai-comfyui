@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Bot, Copy, Check, ShieldCheck, Terminal, Activity, CheckCircle2, AlertCircle, Loader2, Play } from 'lucide-react';
+import { Bot, Copy, Check, ShieldCheck, Terminal, Activity, CheckCircle2, AlertCircle, Loader2, Play, Plus, Trash2, Plug } from 'lucide-react';
 import type { McpActivityEvent } from '@langbai/core';
+import { api } from '../lib/api';
 
 interface McpHubViewProps {
   events: McpActivityEvent[];
@@ -24,11 +25,40 @@ const MCP_TOOLS = [
   { name: 'run_parameter_sweep', desc: '对当前工作流任意参数发起多组数值 X 轴对比批跑' },
   { name: 'manage_kernel_settings', desc: '配置显存优化参数（--lowvram 等）、国内镜像加速与外部共享模型目录' },
   { name: 'reuse_job_params', desc: '一键将某次历史出图的全部参数快照恢复到当前工作流' },
+  { name: 'manage_prompt_library', desc: '整理正面预设、负面词库与画风库（永久删除需桌面端确认）' },
+  { name: 'manage_works_collection', desc: '整理作品分组、收藏与重命名' },
+  { name: 'search_tag_dictionary', desc: '直接检索已安装的 51 万条多语 Danbooru 离线词典' },
 ];
 
 export const McpHubView: React.FC<McpHubViewProps> = ({ events, onToast }) => {
   const [copied, setCopied] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [externalServers, setExternalServers] = useState<Array<{ id: string; name: string; transport: 'http' | 'sse' | 'stdio'; endpoint: string; enabled: boolean }>>([]);
+  const [extName, setExtName] = useState('');
+  const [extTransport, setExtTransport] = useState<'http' | 'sse' | 'stdio'>('http');
+  const [extEndpoint, setExtEndpoint] = useState('');
+
+  const loadExternal = async () => {
+    try {
+      const lib = await api.getLibrary();
+      setExternalServers(lib.externalMcpServers);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    void loadExternal();
+  }, []);
+
+  const handleAddExternal = async () => {
+    if (!extName.trim() || !extEndpoint.trim()) return;
+    await api.saveExternalMcp({ name: extName.trim(), transport: extTransport, endpoint: extEndpoint.trim(), enabled: true });
+    setExtName('');
+    setExtEndpoint('');
+    await loadExternal();
+    onToast('已添加外部 MCP / Tag 服务');
+  };
 
   const runSelfTest = async () => {
     setTesting(true);
@@ -142,6 +172,71 @@ export const McpHubView: React.FC<McpHubViewProps> = ({ events, onToast }) => {
               </div>
             ))}
           </div>
+        </div>
+
+        {/* G6: External MCP Client Configuration */}
+        <div className="studio-card p-5 space-y-3">
+          <div className="flex items-center gap-2 text-xs font-semibold">
+            <Plug className="w-3.5 h-3.5 text-blue-500" />
+            <span>外部 Tag / MCP 服务挂载 (MCP Client)</span>
+          </div>
+          <p className="text-[11px] text-zinc-500">
+            挂载外部 HTTP / SSE / stdio MCP 服务（如扩展标签检索、知识库或画师检索服务）。
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+            <input
+              value={extName}
+              onChange={(e) => setExtName(e.target.value)}
+              placeholder="服务名称 (如 Danbooru MCP)"
+              className="sm:col-span-3 px-2.5 py-1.5 rounded-lg bg-zinc-50 dark:bg-obsidian-950 border text-xs"
+            />
+            <select
+              value={extTransport}
+              onChange={(e) => setExtTransport(e.target.value as 'http' | 'sse' | 'stdio')}
+              className="sm:col-span-2 px-2 py-1.5 rounded-lg bg-zinc-50 dark:bg-obsidian-950 border text-xs"
+            >
+              <option value="http">HTTP</option>
+              <option value="sse">SSE</option>
+              <option value="stdio">stdio</option>
+            </select>
+            <input
+              value={extEndpoint}
+              onChange={(e) => setExtEndpoint(e.target.value)}
+              placeholder="URL 或启动命令 (如 http://127.0.0.1:8787/mcp)"
+              className="sm:col-span-5 px-2.5 py-1.5 rounded-lg bg-zinc-50 dark:bg-obsidian-950 border text-xs font-mono"
+            />
+            <button
+              type="button"
+              onClick={handleAddExternal}
+              className="sm:col-span-2 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium"
+            >
+              <Plus className="w-3.5 h-3.5" /> 挂载
+            </button>
+          </div>
+          {externalServers.length > 0 && (
+            <div className="space-y-1.5 pt-1">
+              {externalServers.map((s) => (
+                <div key={s.id} className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border bg-zinc-50/70 dark:bg-obsidian-950/60 text-xs">
+                  <div className="min-w-0">
+                    <span className="font-semibold">{s.name}</span>
+                    <span className="ml-2 px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-500 font-mono text-[10px] uppercase">{s.transport}</span>
+                    <div className="text-[11px] font-mono text-zinc-500 truncate">{s.endpoint}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await api.deleteExternalMcp(s.id);
+                      await loadExternal();
+                      onToast('已移除外部 MCP 服务');
+                    }}
+                    className="p-1.5 rounded hover:bg-rose-500/15 text-zinc-400 hover:text-rose-500"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

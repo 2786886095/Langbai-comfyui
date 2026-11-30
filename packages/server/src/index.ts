@@ -32,6 +32,72 @@ import { collectSystemTelemetry } from './telemetry.js';
 import { kernelManager } from './kernel-manager.js';
 import { colabManager } from './colab-manager.js';
 import { localModelDownloader } from './model-downloader.js';
+import { TagPackManager, type TagPackLanguage } from './tag-pack-manager.js';
+import { AitagClient } from './aitag-client.js';
+import { PromptCodexManager } from './prompt-codex.js';
+import { LibraryStore } from './library-store.js';
+import { translatePrompt, type TranslateRequest } from './translator.js';
+import os from 'node:os';
+
+const DATA_DIR = process.env.LANGBAI_DATA_DIR || path.resolve(process.cwd(), '.workbench-data');
+const tagPackManager = new TagPackManager(DATA_DIR);
+const aitagClient = new AitagClient(DATA_DIR);
+const promptCodex = new PromptCodexManager(DATA_DIR);
+const libraryStore = new LibraryStore(DATA_DIR);
+
+// Minimal zero-dependency ZIP writer (STORE method 0 — optimal for already-compressed PNG/JPEG/WebP)
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function buildStoreZip(files: Array<{ name: string; data: Buffer }>): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+  for (const file of files) {
+    const nameBuf = Buffer.from(file.name, 'utf-8');
+    const crc = crc32(file.data);
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6); // UTF-8
+    local.writeUInt16LE(0, 8); // STORE
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(file.data.length, 18);
+    local.writeUInt32LE(file.data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    nameBuf.copy(local, 30);
+    localParts.push(local, file.data);
+
+    const central = Buffer.alloc(46 + nameBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(file.data.length, 20);
+    central.writeUInt32LE(file.data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    nameBuf.copy(central, 46);
+    centralParts.push(central);
+    offset += local.length + file.data.length;
+  }
+  const centralBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localParts, centralBuf, eocd]);
+}
 
 const PORT = Number(process.env.LANGBAI_PORT || 3900);
 const CLIENT_ID = `langbai-workbench-${crypto.randomUUID().slice(0, 8)}`;
@@ -933,6 +999,314 @@ app.post('/api/mcp/events', (req, res) => {
 
 app.get('/api/mcp/events', (_req, res) => {
   res.json({ events: store.getState().mcpEvents });
+});
+
+// ---- A1 / A2: Offline Multilingual Danbooru Tag Pack (510k+ tags) ----
+app.get('/api/tagpacks/status', (_req, res) => {
+  res.json(tagPackManager.getStatus());
+});
+
+app.post('/api/tagpacks/activate', (req, res) => {
+  try {
+    const { language } = (req.body || {}) as { language?: TagPackLanguage };
+    if (!language) {
+      res.status(400).json({ error: '缺少 language 参数' });
+      return;
+    }
+    res.json(tagPackManager.activate(language));
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.post('/api/tagpacks/download', async (req, res) => {
+  const { language } = (req.body || {}) as { language?: TagPackLanguage };
+  if (!language) {
+    res.status(400).json({ error: '缺少 language 参数' });
+    return;
+  }
+  // Fire and let client poll /api/tagpacks/status or listen via WS
+  void tagPackManager.downloadAndInstall(language)
+    .then((status) => broadcast('tagpack:status', status))
+    .catch(() => broadcast('tagpack:status', tagPackManager.getStatus()));
+  res.json({ started: true, status: tagPackManager.getStatus() });
+});
+
+app.get('/api/tagpacks/search', (req, res) => {
+  const q = String(req.query.q || '');
+  const limit = Number(req.query.limit || 24);
+  const category = req.query.category !== undefined && req.query.category !== '' ? Number(req.query.category) : undefined;
+  res.json({ rows: tagPackManager.search(q, limit, category) });
+});
+
+app.get('/api/tagpacks/browse', (req, res) => {
+  const category = req.query.category !== undefined && req.query.category !== '' && req.query.category !== 'all'
+    ? Number(req.query.category)
+    : undefined;
+  const query = String(req.query.q || '');
+  const page = Number(req.query.page || 1);
+  const pageSize = Number(req.query.pageSize || 24);
+  const sort = req.query.sort === 'alphabetical' ? 'alphabetical' : 'popular';
+  res.json(tagPackManager.browse({ category, query, page, pageSize, sort }));
+});
+
+// ---- A6: Prompt Translation ----
+app.post('/api/translate', async (req, res) => {
+  try {
+    const result = await translatePrompt((req.body || {}) as TranslateRequest);
+    res.json(result);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+// ---- A8: Prompt Codex (Offline Handbook + Manual Update) ----
+app.get('/api/codex', (_req, res) => {
+  res.json(promptCodex.load());
+});
+
+app.post('/api/codex/update', async (_req, res) => {
+  try {
+    const snapshot = await promptCodex.updateFromWeb();
+    res.json(snapshot);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+// ---- A5 / C1 / G6: Presets, Style Library, Work Groups & External MCP Client ----
+app.get('/api/library', (_req, res) => {
+  res.json(libraryStore.getState());
+});
+
+app.post('/api/library/positive', (req, res) => {
+  const body = req.body as { id?: string; name?: string; category?: string; prompt?: string };
+  if (!body?.name || !body?.prompt) {
+    res.status(400).json({ error: '名称和提示词不能为空' });
+    return;
+  }
+  const item = libraryStore.upsertPositivePreset({ id: body.id, name: body.name, category: body.category, prompt: body.prompt });
+  res.json(item);
+});
+
+app.delete('/api/library/positive/:id', (req, res) => {
+  res.json({ ok: libraryStore.deletePositivePreset(req.params.id) });
+});
+
+app.post('/api/library/negative', (req, res) => {
+  const body = req.body as { id?: string; name?: string; category?: string; prompt?: string };
+  if (!body?.name || !body?.prompt) {
+    res.status(400).json({ error: '名称和负面词不能为空' });
+    return;
+  }
+  const item = libraryStore.upsertNegativePreset({ id: body.id, name: body.name, category: body.category, prompt: body.prompt });
+  res.json(item);
+});
+
+app.delete('/api/library/negative/:id', (req, res) => {
+  res.json({ ok: libraryStore.deleteNegativePreset(req.params.id) });
+});
+
+app.post('/api/library/styles', (req, res) => {
+  const body = req.body as {
+    id?: string;
+    name?: string;
+    modelFamily?: string;
+    positive?: string;
+    negative?: string;
+    coverUrl?: string;
+    sampleUrls?: string[];
+    favorite?: boolean;
+  };
+  if (!body?.name || !body?.positive) {
+    res.status(400).json({ error: '画风名称和正面词不能为空' });
+    return;
+  }
+  const item = libraryStore.upsertStylePreset({ ...body, name: body.name, positive: body.positive });
+  res.json(item);
+});
+
+app.delete('/api/library/styles/:id', (req, res) => {
+  res.json({ ok: libraryStore.deleteStylePreset(req.params.id) });
+});
+
+app.post('/api/works/groups', (req, res) => {
+  const { name } = (req.body || {}) as { name?: string };
+  if (!name?.trim()) {
+    res.status(400).json({ error: '分组名称不能为空' });
+    return;
+  }
+  res.json(libraryStore.createWorkGroup(name));
+});
+
+app.patch('/api/works/groups/:id', (req, res) => {
+  const { name } = (req.body || {}) as { name?: string };
+  const updated = libraryStore.renameWorkGroup(req.params.id, name || '');
+  if (!updated) {
+    res.status(404).json({ error: '分组不存在' });
+    return;
+  }
+  res.json(updated);
+});
+
+app.delete('/api/works/groups/:id', (req, res) => {
+  res.json({ ok: libraryStore.deleteWorkGroup(req.params.id) });
+});
+
+app.patch('/api/works/:jobId/meta', (req, res) => {
+  const patch = (req.body || {}) as { favorite?: boolean; groupId?: string; customName?: string };
+  const meta = libraryStore.updateWorkMeta(req.params.jobId, patch);
+  if (patch.favorite !== undefined) {
+    store.updateJob(req.params.jobId, { favorite: Boolean(patch.favorite) });
+  }
+  res.json(meta);
+});
+
+app.post('/api/works/export-zip', async (req, res) => {
+  const { jobIds } = (req.body || {}) as { jobIds?: string[] };
+  const targetJobs = store.getState().jobs.filter((j) =>
+    j.outputs.length > 0 && (!jobIds || jobIds.length === 0 || jobIds.includes(j.id)),
+  );
+  if (targetJobs.length === 0) {
+    res.status(400).json({ error: '没有可导出的图片作品' });
+    return;
+  }
+  const files: Array<{ name: string; data: Buffer }> = [];
+  const metaMap = libraryStore.getState().workMeta;
+  for (const job of targetJobs.slice(0, 60)) {
+    const inst = store.getState().instances.find((i) => i.id === job.instanceId) ?? store.getActiveInstance();
+    for (let idx = 0; idx < job.outputs.length; idx++) {
+      const out = job.outputs[idx];
+      try {
+        const qs = new URLSearchParams({
+          filename: out.filename,
+          subfolder: out.subfolder || '',
+          type: out.type || 'output',
+        });
+        const upstream = await fetch(`${inst.url.replace(/\/+$/, '')}/view?${qs.toString()}`, {
+          headers: inst.authHeader ? { Authorization: inst.authHeader } : undefined,
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (!upstream.ok) continue;
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        const customName = metaMap[job.id]?.customName;
+        const ext = path.extname(out.filename) || '.png';
+        const safeName = customName
+          ? `${customName.replace(/[<>:"/\\|?*]/g, '_')}${job.outputs.length > 1 ? `_${idx + 1}` : ''}${ext}`
+          : `${job.id}_${out.filename}`;
+        files.push({ name: safeName, data: buf });
+      } catch {
+        // skip unreachable image
+      }
+    }
+  }
+  if (files.length === 0) {
+    res.status(502).json({ error: '无法从 ComfyUI 拉取所选图片，请确认实例在线' });
+    return;
+  }
+  const zipBuf = buildStoreZip(files);
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="langbai-works-${Date.now()}.zip"`);
+  res.send(zipBuf);
+});
+
+app.post('/api/mcp/external', (req, res) => {
+  const body = req.body as { id?: string; name?: string; transport?: 'http' | 'sse' | 'stdio'; endpoint?: string; enabled?: boolean };
+  if (!body?.name || !body?.endpoint) {
+    res.status(400).json({ error: '名称和地址不能为空' });
+    return;
+  }
+  res.json(libraryStore.upsertExternalMcpServer({ ...body, name: body.name, endpoint: body.endpoint }));
+});
+
+app.delete('/api/mcp/external/:id', (req, res) => {
+  res.json({ ok: libraryStore.deleteExternalMcpServer(req.params.id) });
+});
+
+// ---- C3: Online Gallery (AITag Proxy + Local Cache) ----
+app.get('/api/gallery/config', async (_req, res) => {
+  try {
+    res.json(await aitagClient.getConfig());
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.get('/api/gallery/search', async (req, res) => {
+  try {
+    const result = await aitagClient.search({
+      page: Number(req.query.page || 1),
+      pageSize: Number(req.query.pageSize || 12),
+      query: String(req.query.q || ''),
+      prompt: String(req.query.prompt || ''),
+      sort: req.query.sort === 'monthly' ? 'monthly' : 'new',
+      timeRange: String(req.query.timeRange || ''),
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.get('/api/gallery/work/:id', async (req, res) => {
+  try {
+    res.json(await aitagClient.getWork(Number(req.params.id)));
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.get('/api/gallery/image', async (req, res) => {
+  const url = String(req.query.url || '');
+  if (!url) {
+    res.status(400).end();
+    return;
+  }
+  try {
+    const { buffer, contentType } = await aitagClient.fetchCachedImage(url);
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(buffer);
+  } catch {
+    res.status(502).end();
+  }
+});
+
+app.get('/api/gallery/cache', (_req, res) => {
+  res.json(aitagClient.getCacheStats());
+});
+
+app.delete('/api/gallery/cache', (_req, res) => {
+  res.json(aitagClient.clearCache());
+});
+
+// ---- G8: Diagnostics Export ----
+app.get('/api/diagnostics', (_req, res) => {
+  const st = store.getState();
+  const activeInst = store.getActiveInstance();
+  res.json({
+    generatedAt: new Date().toISOString(),
+    appVersion: '1.0.0',
+    platform: process.platform,
+    arch: process.arch,
+    nodeVersion: process.version,
+    osRelease: os.release(),
+    totalMemoryGB: Number((os.totalmem() / 1024 ** 3).toFixed(1)),
+    dataDir: DATA_DIR,
+    activeInstance: {
+      id: activeInst.id,
+      name: activeInst.name,
+      type: activeInst.type,
+      url: activeInst.url,
+      status: activeInst.status,
+    },
+    instanceCount: st.instances.length,
+    workflowCount: st.workflows.length,
+    jobCount: st.jobs.length,
+    tagPack: tagPackManager.getStatus(),
+    galleryCache: aitagClient.getCacheStats(),
+    recentMcpEvents: st.mcpEvents.slice(0, 20),
+  });
 });
 
 // Serve built web assets in production or Electron desktop bundle

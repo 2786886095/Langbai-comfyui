@@ -13,8 +13,8 @@
   --text-muted: #525b6c;
   --accent: #2563eb;
   --accent-soft: rgba(37, 99, 235, 0.14);
+  --ui-root-size: 17px;
   --ui-font-weight: 500;
-  --ui-font-size: 13px;
 }
 
 .dark {
@@ -35,17 +35,59 @@
     border-color: var(--border);
   }
   html {
-    font-size: 16px;
+    font-size: var(--ui-root-size, 17px);
+  }
+  html[data-font-family="noto"] body {
+    font-family: 'Noto Sans SC', 'Inter', 'Microsoft YaHei UI', sans-serif;
+  }
+  html[data-font-family="system"] body {
+    font-family: 'Microsoft YaHei UI', 'PingFang SC', 'Segoe UI', system-ui, sans-serif;
+  }
+  html[data-font-family="rounded"] body {
+    font-family: 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei UI', sans-serif;
+  }
+  html[data-density="compact"] {
+    --ui-panel-pad: 0.75rem;
+  }
+  html[data-density="comfortable"] {
+    --ui-panel-pad: 1.25rem;
   }
   body {
     background-color: var(--bg-window);
     color: var(--text-primary);
-    font-weight: var(--ui-font-weight);
-    font-size: var(--ui-font-size);
+    font-weight: var(--ui-font-weight, 500);
     -webkit-font-smoothing: auto;
     text-rendering: optimizeLegibility;
     font-variant-numeric: tabular-nums;
   }
+}
+
+/* Ensure font-weight preference actually overrides Tailwind utility weights across the whole UI */
+html[data-font-weight="400"] body,
+html[data-font-weight="400"] button,
+html[data-font-weight="400"] input,
+html[data-font-weight="400"] textarea,
+html[data-font-weight="400"] span,
+html[data-font-weight="400"] p {
+  font-weight: 400;
+}
+
+html[data-font-weight="500"] body,
+html[data-font-weight="500"] button,
+html[data-font-weight="500"] input,
+html[data-font-weight="500"] textarea,
+html[data-font-weight="500"] p {
+  font-weight: 500;
+}
+
+html[data-font-weight="600"] body,
+html[data-font-weight="600"] button,
+html[data-font-weight="600"] input,
+html[data-font-weight="600"] textarea,
+html[data-font-weight="600"] span,
+html[data-font-weight="600"] p,
+html[data-font-weight="600"] div {
+  font-weight: 600 !important;
 }
 
 .studio-glass {

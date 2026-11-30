@@ -83,17 +83,25 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
   const [dlDir, setDlDir] = useState('checkpoints');
   const [confirmShutdown, setConfirmShutdown] = useState(false);
 
-  const colabInstance =
-    instances.find((i) => i.id === activeInstanceId && i.type === 'colab') ||
-    instances.find((i) => i.type === 'colab');
+  const activeInstance =
+    instances.find((i) => i.id === activeInstanceId) ?? instances[0];
+  const colabInstance = activeInstance?.type === 'colab' ? activeInstance : undefined;
 
   const [colabEditUrl, setColabEditUrl] = useState(colabInstance?.url || '');
   const [colabEditBridge, setColabEditBridge] = useState(colabInstance?.colab?.bridgeUrl || '');
+  const [remoteEditUrl, setRemoteEditUrl] = useState(
+    activeInstance?.type === 'remote' || activeInstance?.type === 'local-external'
+      ? activeInstance.url
+      : ''
+  );
+  const [remoteEditAuth, setRemoteEditAuth] = useState(activeInstance?.authHeader || '');
 
   useEffect(() => {
     setColabEditUrl(colabInstance?.url || '');
     setColabEditBridge(colabInstance?.colab?.bridgeUrl || '');
-  }, [colabInstance?.id, colabInstance?.url, colabInstance?.colab?.bridgeUrl]);
+    setRemoteEditUrl(activeInstance?.url || '');
+    setRemoteEditAuth(activeInstance?.authHeader || '');
+  }, [activeInstance?.id, activeInstance?.url, activeInstance?.authHeader, colabInstance?.colab?.bridgeUrl]);
 
   const [localColabStats, setLocalColabStats] = useState<ColabTelemetry | null>(
     colabTelemetry ?? cachedColabStats
@@ -197,7 +205,7 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
           </motion.button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
           {instances.map((inst) => {
             const active = inst.id === activeInstanceId;
             return (
@@ -287,7 +295,93 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
         </div>
       </div>
 
-      {/* SECTION 2: Dedicated Google Colab Command Center (Real connection only, no demo mode!) */}
+      {/* SECTION 2A: Dedicated Remote / Local-External ComfyUI Configuration (Shown when Remote or Local-External is active) */}
+      {(activeInstance?.type === 'remote' || activeInstance?.type === 'local-external') && (
+        <div className="studio-card p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="h-9 w-9 rounded-lg border bg-zinc-50 dark:bg-obsidian-950 flex items-center justify-center shrink-0">
+                {activeInstance.type === 'remote' ? (
+                  <Server className="w-4 h-4 text-blue-500" />
+                ) : (
+                  <Monitor className="w-4 h-4 text-blue-500" />
+                )}
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold">
+                  {activeInstance.type === 'remote'
+                    ? '远程 ComfyUI 服务器连接配置'
+                    : '本机外部 ComfyUI 连接配置'}
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-[#9AA1B2]">
+                  {activeInstance.type === 'remote'
+                    ? '支持连接局域网主机、RunPod / AutoDL 云算力、Cloudflare Tunnel 或带鉴权的反代地址'
+                    : '连接你电脑上已自行启动的 ComfyUI（默认端口 8188）'}
+                </p>
+              </div>
+            </div>
+
+            {activeInstance.url && (
+              <a
+                href={activeInstance.url}
+                target="_blank"
+                rel="noreferrer"
+                className="btn-secondary rounded-md px-3 py-1.5 text-xs font-medium"
+              >
+                在浏览器打开原生 ComfyUI
+              </a>
+            )}
+          </div>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await api.createInstance({
+                ...activeInstance,
+                url: remoteEditUrl.trim(),
+                authHeader: remoteEditAuth.trim() || undefined,
+              });
+              const probe = await api.probeInstance(activeInstance.id);
+              await onRefreshState();
+              onToast(
+                probe.instance.status === 'online'
+                  ? `连接成功！延迟 ${probe.instance.latencyMs ?? 0}ms`
+                  : '地址已保存，但尚未探测到在线 ComfyUI'
+              );
+            }}
+            className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+          >
+            <label className="md:col-span-5 space-y-1 text-xs">
+              <span className="font-semibold">ComfyUI 服务地址</span>
+              <input
+                required
+                value={remoteEditUrl}
+                onChange={(e) => setRemoteEditUrl(e.target.value)}
+                placeholder="http://192.168.1.100:8188 或 https://xxx.trycloudflare.com"
+                className="w-full rounded-md border bg-zinc-50 dark:bg-obsidian-850 px-3 py-1.5 text-xs font-mono"
+              />
+            </label>
+            <label className="md:col-span-5 space-y-1 text-xs">
+              <span className="font-semibold">鉴权请求头 Authorization（可选）</span>
+              <input
+                value={remoteEditAuth}
+                onChange={(e) => setRemoteEditAuth(e.target.value)}
+                placeholder="Bearer your-token 或 Basic ..."
+                className="w-full rounded-md border bg-zinc-50 dark:bg-obsidian-850 px-3 py-1.5 text-xs font-mono"
+              />
+            </label>
+            <motion.button
+              whileTap={{ scale: 0.97 }}
+              type="submit"
+              className="md:col-span-2 btn-primary rounded-md py-1.5 px-3 text-xs font-semibold h-[34px]"
+            >
+              保存并测试连接
+            </motion.button>
+          </form>
+        </div>
+      )}
+
+      {/* SECTION 2B: Dedicated Google Colab Command Center (ONLY shown when a Colab instance is selected!) */}
       {colabInstance && localColabStats && (
         <div className="studio-card p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -538,7 +632,8 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
         </div>
       )}
 
-      {/* SECTION 3: Local ComfyUI Kernel Installer & Maintenance */}
+      {/* SECTION 3: Local ComfyUI Kernel Installer & Maintenance (Shown when local-managed or local-external is active) */}
+      {(activeInstance?.type === 'local-managed' || activeInstance?.type === 'local-external') && (
       <div className="studio-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -823,6 +918,7 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
           </div>
         </div>
       </div>
+      )}
 
       {/* Confirm Colab Shutdown Modal */}
       <AnimatePresence>
