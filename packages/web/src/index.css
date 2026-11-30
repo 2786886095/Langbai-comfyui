@@ -31,6 +31,32 @@
 }
 
 @layer base {
+  :root {
+    --c-canvas: 243 245 248;
+    --c-panel: 255 255 255;
+    --c-surface-subtle: 241 244 249;
+    --c-surface-hover: 229 234 242;
+    --c-border-subtle: 214 220 230;
+    --c-ink-primary: 20 24 34;
+    --c-ink-secondary: 72 80 96;
+    --c-ink-muted: 112 122 140;
+    --c-accent: 37 99 235;
+    --c-accent-hover: 29 78 216;
+  }
+
+  .dark {
+    --c-canvas: 20 22 27;
+    --c-panel: 28 31 38;
+    --c-surface-subtle: 36 40 50;
+    --c-surface-hover: 46 52 64;
+    --c-border-subtle: 58 65 80;
+    --c-ink-primary: 240 243 249;
+    --c-ink-secondary: 196 202 214;
+    --c-ink-muted: 146 154 172;
+    --c-accent: 59 130 246;
+    --c-accent-hover: 37 99 235;
+  }
+
   * {
     border-color: var(--border);
   }

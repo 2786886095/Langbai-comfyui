@@ -164,7 +164,12 @@ export const CapsuleTagBrowser: React.FC<Props> = ({ open, onClose, onInsertTag,
   useEffect(() => {
     if (!open) return;
     void api.getTagPackStatus().then((st) => setPackActive(st.active)).catch(() => {});
-  }, [open]);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -241,6 +246,7 @@ export const CapsuleTagBrowser: React.FC<Props> = ({ open, onClose, onInsertTag,
           </div>
           <button
             type="button"
+            aria-label="关闭灵感胶囊"
             onClick={onClose}
             className="p-1.5 rounded-lg hover:bg-surface-hover text-ink-muted hover:text-ink-primary"
           >

@@ -95,9 +95,14 @@ class WorkbenchStore {
         const raw = fs.readFileSync(STATE_FILE, 'utf-8');
         const parsed = JSON.parse(raw) as Partial<PersistedState>;
         if (parsed.instances && parsed.workflows && parsed.workflows.length > 0) {
+          const instances = [...parsed.instances];
+          if (!instances.some((i) => i.type === 'remote')) {
+            const remoteDefault = DEFAULT_INSTANCES.find((i) => i.type === 'remote');
+            if (remoteDefault) instances.push({ ...remoteDefault });
+          }
           return {
-            instances: parsed.instances,
-            activeInstanceId: parsed.activeInstanceId || parsed.instances[0].id,
+            instances,
+            activeInstanceId: parsed.activeInstanceId || instances[0].id,
             workflows: parsed.workflows,
             activeWorkflowId: parsed.activeWorkflowId || parsed.workflows[0].id,
             jobs: parsed.jobs ?? [],
