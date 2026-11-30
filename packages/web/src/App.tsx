@@ -455,54 +455,58 @@ export default function App() {
 
   if (!snapshot) {
     return (
-      <div className="h-screen w-screen overflow-hidden flex items-center justify-center bg-canvas p-6 select-none">
+      <div className="relative h-screen w-screen overflow-hidden bg-[#0E1320] select-none">
+        {/* Full-bleed Furina ComfyUI Atelier Backdrop */}
+        <motion.img
+          src="/splash-furina.webp"
+          alt="Langbai ComfyUI Workbench"
+          initial={{ scale: 1.05, opacity: 0.85 }}
+          animate={{ scale: 1, opacity: 1 }}
+          transition={{ duration: 0.9, ease: 'easeOut' }}
+          className="absolute inset-0 w-full h-full object-cover object-center"
+        />
+        {/* Cinematic bottom gradient scrim for crisp readable HUD */}
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0A0F1D]/90 via-[#0A0F1D]/25 to-transparent" />
+
+        {/* Bottom-docked Frosted Glass Brand & Progress HUD */}
         <motion.div
-          initial={{ opacity: 0, scale: 0.96, y: 8 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
+          initial={{ opacity: 0, y: 14 }}
+          animate={{ opacity: 1, y: 0 }}
           transition={{ type: 'spring', stiffness: 320, damping: 28 }}
-          className="w-full max-w-[680px] h-[360px] rounded-2xl bg-panel border border-border-subtle shadow-2xl overflow-hidden grid grid-cols-12"
+          className="absolute bottom-8 left-8 right-8 max-w-2xl mx-auto rounded-2xl bg-[#0F1629]/72 backdrop-blur-xl border border-white/15 shadow-2xl px-6 py-5 text-white space-y-3.5"
         >
-          <div className="col-span-6 p-7 flex flex-col justify-between relative z-10">
-            <div className="space-y-3">
-              <div className="flex items-center gap-3">
-                <img
-                  src="/icon.png"
-                  alt="Langbai ComfyUI"
-                  className="w-12 h-12 rounded-xl object-cover shadow-md ring-1 ring-accent/30"
-                />
-                <div>
-                  <div className="text-base font-bold text-ink-primary tracking-tight">Langbai ComfyUI</div>
-                  <div className="text-[11px] text-accent font-medium">Workbench · Desktop</div>
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              <img
+                src="/icon.png"
+                alt="Langbai ComfyUI"
+                className="w-12 h-12 rounded-xl object-cover shadow-lg ring-2 ring-sky-400/50 shrink-0"
+              />
+              <div>
+                <div className="text-lg font-bold tracking-tight text-white">Langbai ComfyUI Workbench</div>
+                <div className="text-xs text-sky-200/85">
+                  零连线 ComfyUI 创作工作台 · Anima / Moss / Krea 2 · 51 万词库 · 8 大画廊 · 全权 MCP
                 </div>
               </div>
-              <p className="text-xs text-ink-muted leading-relaxed pt-1">
-                零连线 ComfyUI 创作工作台 · 支持 Anima / Moss / Krea 2、51 万多语言词库、8 大在线画廊与 22 项全权限 MCP
-              </p>
             </div>
-
-            <div className="space-y-2.5">
-              <div className="h-1.5 w-full rounded-full bg-surface-subtle overflow-hidden">
-                <motion.div
-                  initial={{ x: '-100%' }}
-                  animate={{ x: '100%' }}
-                  transition={{ repeat: Infinity, duration: 1.35, ease: 'easeInOut' }}
-                  className="h-full w-1/2 rounded-full bg-gradient-to-r from-blue-400 via-blue-500 to-indigo-500"
-                />
-              </div>
-              <div className="text-[11px] font-mono text-ink-muted flex items-center justify-between">
-                <span>正在唤醒工作台与本地算力...</span>
-                <span className="text-accent">v1.0</span>
-              </div>
-            </div>
+            <span className="text-xs font-mono px-2.5 py-1 rounded-lg bg-sky-400/15 border border-sky-300/30 text-sky-200 shrink-0">
+              v1.0
+            </span>
           </div>
 
-          <div className="col-span-6 relative overflow-hidden bg-gradient-to-br from-blue-500/10 to-indigo-500/10">
-            <img
-              src="/splash-furina.webp"
-              alt="Furina Splash"
-              className="w-full h-full object-cover object-top"
-            />
-            <div className="pointer-events-none absolute inset-y-0 left-0 w-16 bg-gradient-to-r from-[rgb(var(--c-panel))] to-transparent" />
+          <div className="space-y-1.5">
+            <div className="h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
+              <motion.div
+                initial={{ x: '-100%' }}
+                animate={{ x: '100%' }}
+                transition={{ repeat: Infinity, duration: 1.35, ease: 'easeInOut' }}
+                className="h-full w-1/2 rounded-full bg-gradient-to-r from-sky-400 via-blue-400 to-indigo-400"
+              />
+            </div>
+            <div className="text-[11px] font-mono text-sky-100/75 flex items-center justify-between">
+              <span>正在唤醒本地节点、词库与算力引擎...</span>
+              <span>Langbai Studio</span>
+            </div>
           </div>
         </motion.div>
       </div>
