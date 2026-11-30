@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, session, shell, Tray } from 'electron';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn, ChildProcess } from 'node:child_process';
@@ -44,6 +44,15 @@ async function startEmbeddedServer(): Promise<{ port: number; ok: boolean; stder
   const webDist = path.join(appBase, 'bundled', 'web');
   const dataDir = path.join(app.getPath('userData'), 'workbench-data');
 
+  let autoProxy = '';
+  try {
+    const resolved = await session.defaultSession.resolveProxy('https://danbooru.donmai.us/');
+    const m = /(?:PROXY|HTTP|HTTPS)\s+([^\s;]+)/i.exec(resolved || '');
+    if (m?.[1]) autoProxy = `http://${m[1].trim()}`;
+  } catch {
+    // ignore proxy resolution failure
+  }
+
   let stderrBuf = '';
   serverProcess = spawn(process.execPath, [serverEntry], {
     env: {
@@ -52,6 +61,7 @@ async function startEmbeddedServer(): Promise<{ port: number; ok: boolean; stder
       LANGBAI_PORT: String(serverPort),
       LANGBAI_WEB_DIST: webDist,
       LANGBAI_DATA_DIR: dataDir,
+      ...(autoProxy ? { LANGBAI_AUTO_PROXY: autoProxy } : {}),
     },
     stdio: 'pipe',
     windowsHide: true,

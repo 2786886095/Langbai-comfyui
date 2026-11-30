@@ -160,6 +160,8 @@ export const SettingsView: React.FC<Props> = ({
   const [outputDir, setOutputDir] = useState('');
   const [filenamePrefix, setFilenamePrefix] = useState('Langbai');
   const [closeAction, setCloseAction] = useState<'ask' | 'tray' | 'quit'>('ask');
+  const [gelbooruUserId, setGelbooruUserId] = useState('');
+  const [gelbooruApiKey, setGelbooruApiKey] = useState('');
 
   // G8 Diagnostics
   const [diagText, setDiagText] = useState<string>('');
@@ -195,6 +197,8 @@ export const SettingsView: React.FC<Props> = ({
         setOutputDir(net.outputDir || '');
         setFilenamePrefix(net.filenamePrefix || 'Langbai');
         setCloseAction(net.closeAction || 'ask');
+        setGelbooruUserId(net.gelbooruUserId || '');
+        setGelbooruApiKey(net.gelbooruApiKey || '');
       }
     }).catch(() => {});
   }, []);
@@ -242,6 +246,8 @@ export const SettingsView: React.FC<Props> = ({
           outputDir: outputDir.trim(),
           filenamePrefix: filenamePrefix.trim() || 'Langbai',
           closeAction,
+          gelbooruUserId: gelbooruUserId.trim(),
+          gelbooruApiKey: gelbooruApiKey.trim(),
         },
       });
       const desktop = (window as unknown as { langbaiDesktop?: { setCloseAction?: (a: string) => void } }).langbaiDesktop;
@@ -959,6 +965,27 @@ export const SettingsView: React.FC<Props> = ({
                 value={filenamePrefix}
                 onChange={(e) => setFilenamePrefix(e.target.value)}
                 placeholder="Langbai"
+                className="w-full px-3 py-2 rounded-lg bg-surface-subtle border border-border-subtle text-xs font-mono text-ink-primary"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-ink-secondary">Gelbooru User ID（可选，解决公共限流）</label>
+              <input
+                value={gelbooruUserId}
+                onChange={(e) => setGelbooruUserId(e.target.value)}
+                placeholder="留空使用内置公共凭证"
+                className="w-full px-3 py-2 rounded-lg bg-surface-subtle border border-border-subtle text-xs font-mono text-ink-primary"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-ink-secondary">Gelbooru API Key（可选）</label>
+              <input
+                type="password"
+                value={gelbooruApiKey}
+                onChange={(e) => setGelbooruApiKey(e.target.value)}
+                placeholder="在 gelbooru.com Account → Options 获取"
                 className="w-full px-3 py-2 rounded-lg bg-surface-subtle border border-border-subtle text-xs font-mono text-ink-primary"
               />
             </div>

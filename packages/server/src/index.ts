@@ -59,34 +59,130 @@ if (savedProxy) {
   process.env.HTTP_PROXY = savedProxy;
 }
 
+const SKIP_SCAN_CHILDREN = new Set([
+  '.cache',
+  '.ext',
+  '.launcher',
+  '.git',
+  'git',
+  'python',
+  'python_embeded',
+  'python_embedded',
+  'node_modules',
+  'venv',
+  '.venv',
+  '__pycache__',
+  'output',
+  'input',
+  'temp',
+  'custom_nodes',
+  'web',
+]);
+
+function parseExtraModelYamlRoots(yamlPath: string): string[] {
+  const roots: string[] = [];
+  if (!fs.existsSync(yamlPath)) return roots;
+  try {
+    const raw = fs.readFileSync(yamlPath, 'utf-8');
+    const yamlDir = path.dirname(yamlPath);
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const m = /^base_path\s*:\s*(.+)$/i.exec(trimmed);
+      if (!m) continue;
+      const bp = m[1].trim().replace(/^["']|["']$/g, '');
+      if (!bp) continue;
+      const resolved = path.isAbsolute(bp) ? bp : path.resolve(yamlDir, bp);
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+        const subModels = path.join(resolved, 'models');
+        if (fs.existsSync(subModels) && fs.statSync(subModels).isDirectory()) {
+          roots.push(subModels);
+        }
+        roots.push(resolved);
+      }
+    }
+  } catch {
+    // ignore malformed yaml
+  }
+  return roots;
+}
+
+function resolveModelScanRoots(): string[] {
+  const managed = store.getState().instances.find((i) => i.type === 'local-managed');
+  const extraPaths = (store.getState().kernelSettings?.extraModelPaths ?? []).filter((p) => p.enabled && p.basePath);
+  const candidates: string[] = [];
+  if (managed?.localPath) candidates.push(managed.localPath);
+  for (const ep of extraPaths) {
+    if (ep.basePath.trim()) candidates.push(ep.basePath.trim());
+  }
+
+  const roots: string[] = [];
+  const seen = new Set<string>();
+  const addRoot = (dir: string) => {
+    const normalized = path.resolve(dir);
+    const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+    if (seen.has(key)) return;
+    try {
+      if (fs.existsSync(normalized) && fs.statSync(normalized).isDirectory()) {
+        seen.add(key);
+        roots.push(normalized);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  for (const bp of candidates) {
+    if (!fs.existsSync(bp)) continue;
+    // 1. Direct <bp>/models and <bp> itself
+    const directModels = path.join(bp, 'models');
+    if (fs.existsSync(directModels) && fs.statSync(directModels).isDirectory()) {
+      addRoot(directModels);
+    }
+    addRoot(bp);
+    for (const yRoot of parseExtraModelYamlRoots(path.join(bp, 'extra_model_paths.yaml'))) {
+      addRoot(yRoot);
+    }
+
+    // 2. One-level nested ComfyUI installations (e.g. 秋葉整合包 ComfyUI-aki-v3\ComfyUI\models)
+    try {
+      for (const child of fs.readdirSync(bp, { withFileTypes: true })) {
+        if (!child.isDirectory()) continue;
+        if (SKIP_SCAN_CHILDREN.has(child.name.toLowerCase())) continue;
+        const childDir = path.join(bp, child.name);
+        const childModels = path.join(childDir, 'models');
+        if (fs.existsSync(childModels) && fs.statSync(childModels).isDirectory()) {
+          addRoot(childModels);
+        }
+        for (const yRoot of parseExtraModelYamlRoots(path.join(childDir, 'extra_model_paths.yaml'))) {
+          addRoot(yRoot);
+        }
+      }
+    } catch {
+      // ignore unreadable dirs
+    }
+  }
+  return roots;
+}
+
 function scanLocalModelsByCategory(): Record<string, string[]> {
   const result: Record<string, string[]> = {};
   const categoryAliases: Record<string, string[]> = {
     checkpoints: ['checkpoints'],
     diffusion_models: ['diffusion_models', 'unet'],
-    text_encoders: ['text_encoders', 'clip'],
+    text_encoders: ['text_encoders', 'clip', 'clip_vision', 'LLM'],
     loras: ['loras'],
     vae: ['vae'],
     controlnet: ['controlnet'],
-    upscale_models: ['upscale_models'],
+    upscale_models: ['upscale_models', 'latent_upscale_models'],
   };
-  const managed = store.getState().instances.find((i) => i.type === 'local-managed');
-  const modelsRoot = managed?.localPath ? path.join(managed.localPath, 'models') : '';
-  const extraPaths = (store.getState().kernelSettings?.extraModelPaths ?? []).filter((p) => p.enabled && p.basePath);
-  const scanRoots: string[] = [];
-  if (modelsRoot) scanRoots.push(modelsRoot);
-  for (const ep of extraPaths) {
-    const bp = ep.basePath.trim();
-    if (!bp) continue;
-    const nested = path.join(bp, 'models');
-    scanRoots.push(fs.existsSync(nested) && fs.statSync(nested).isDirectory() ? nested : bp);
-  }
+  const scanRoots = resolveModelScanRoots();
   const MODEL_EXT = /\.(safetensors|ckpt|pt|pth|bin|gguf|onnx)$/i;
   const walk = (dir: string, set: Set<string>, depth = 0) => {
-    if (!fs.existsSync(dir) || depth > 2) return;
+    if (!fs.existsSync(dir) || depth > 3) return;
     try {
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-        if (e.isDirectory() && depth < 2) walk(path.join(dir, e.name), set, depth + 1);
+        if (e.isDirectory() && depth < 3) walk(path.join(dir, e.name), set, depth + 1);
         else if (e.isFile() && MODEL_EXT.test(e.name)) set.add(e.name);
       }
     } catch {
@@ -676,29 +772,18 @@ app.get('/api/models', (_req, res) => {
   const categories = [
     { id: 'checkpoints', aliases: ['checkpoints'], label: '大模型 (Checkpoints)', objectInfoNode: 'CheckpointLoaderSimple', inputKey: 'ckpt_name' },
     { id: 'diffusion_models', aliases: ['diffusion_models', 'unet'], label: 'UNET / Anima / Moss / Flux', objectInfoNode: 'UNETLoader', inputKey: 'unet_name' },
-    { id: 'text_encoders', aliases: ['text_encoders', 'clip'], label: '文本编码器 (Qwen / CLIP / T5)', objectInfoNode: 'CLIPLoader', inputKey: 'clip_name' },
+    { id: 'text_encoders', aliases: ['text_encoders', 'clip', 'clip_vision', 'LLM'], label: '文本编码器 (Qwen / CLIP / T5)', objectInfoNode: 'CLIPLoader', inputKey: 'clip_name' },
     { id: 'loras', aliases: ['loras'], label: 'LoRA 权重', objectInfoNode: 'LoraLoader', inputKey: 'lora_name' },
     { id: 'vae', aliases: ['vae'], label: 'VAE 解码器', objectInfoNode: 'VAELoader', inputKey: 'vae_name' },
     { id: 'controlnet', aliases: ['controlnet'], label: 'ControlNet', objectInfoNode: 'ControlNetLoader', inputKey: 'control_net_name' },
-    { id: 'upscale_models', aliases: ['upscale_models'], label: '放大模型 (Upscalers)', objectInfoNode: 'UpscaleModelLoader', inputKey: 'model_name' },
+    { id: 'adapters', aliases: ['anima_reference_adapters', 'ipadapter', 'embeddings'], label: '适配器 / Embeddings', objectInfoNode: 'IPAdapterModelLoader', inputKey: 'ipadapter_file' },
+    { id: 'upscale_models', aliases: ['upscale_models', 'latent_upscale_models'], label: '放大模型 (Upscalers)', objectInfoNode: 'UpscaleModelLoader', inputKey: 'model_name' },
   ];
 
   const active = store.getActiveInstance();
   const managed = store.getState().instances.find((i) => i.type === 'local-managed');
   const modelsRoot = managed?.localPath ? path.join(managed.localPath, 'models') : '';
-  const extraPaths = (store.getState().kernelSettings?.extraModelPaths ?? []).filter((p) => p.enabled && p.basePath);
-  const scanRoots: string[] = [];
-  if (modelsRoot) scanRoots.push(modelsRoot);
-  for (const ep of extraPaths) {
-    const bp = ep.basePath.trim();
-    if (!bp) continue;
-    const nestedModels = path.join(bp, 'models');
-    if (fs.existsSync(nestedModels) && fs.statSync(nestedModels).isDirectory()) {
-      scanRoots.push(nestedModels);
-    } else {
-      scanRoots.push(bp);
-    }
-  }
+  const scanRoots = resolveModelScanRoots();
   const info = store.getObjectInfo(active.id);
   const MODEL_EXT = /\.(safetensors|ckpt|pt|pth|bin|gguf|onnx)$/i;
 
@@ -712,11 +797,11 @@ app.get('/api/models', (_req, res) => {
   }> = [];
 
   const scanDirFiles = (dir: string, catId: string, catLabel: string, seen: Set<string>, depth = 0) => {
-    if (!fs.existsSync(dir) || depth > 2) return;
+    if (!fs.existsSync(dir) || depth > 3) return;
     try {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name);
-        if (entry.isDirectory() && depth < 2) {
+        if (entry.isDirectory() && depth < 3) {
           scanDirFiles(full, catId, catLabel, seen, depth + 1);
         } else if (entry.isFile() && MODEL_EXT.test(entry.name)) {
           if (seen.has(entry.name)) continue;
@@ -851,15 +936,21 @@ app.post('/api/models/directories', (req, res) => {
       },
     ];
     store.updateKernelSettings({ extraModelPaths: next });
+    const wf = store.getActiveWorkflow();
+    const compiled = compileWithLocalModels(wf, store.getObjectInfo(store.getActiveInstance().id));
+    broadcast('workflow:updated', { workflow: wf, compiled });
   }
-  res.json({ scanDirs: store.getState().kernelSettings.extraModelPaths });
+  res.json({ scanDirs: store.getState().kernelSettings.extraModelPaths, resolvedRoots: resolveModelScanRoots() });
 });
 
 app.delete('/api/models/directories/:id', (req, res) => {
   const cur = store.getState().kernelSettings.extraModelPaths ?? [];
   const next = cur.filter((p) => p.id !== req.params.id);
   store.updateKernelSettings({ extraModelPaths: next });
-  res.json({ scanDirs: next });
+  const wf = store.getActiveWorkflow();
+  const compiled = compileWithLocalModels(wf, store.getObjectInfo(store.getActiveInstance().id));
+  broadcast('workflow:updated', { workflow: wf, compiled });
+  res.json({ scanDirs: next, resolvedRoots: resolveModelScanRoots() });
 });
 
 // ---- Nodes / Plugins Introspection (/object_info) ----
@@ -1603,6 +1694,7 @@ app.get('/api/gallery/work/:id', async (req, res) => {
 // Unified multi-source gallery (Danbooru, Safebooru, Gelbooru, QuickTagCloud, NAX, TAGs·V4.5, Artist Ranking)
 app.get('/api/gallery/unified', async (req, res) => {
   const source = String(req.query.source || 'danbooru') as Exclude<UnifiedGallerySource, 'aitag'>;
+  const netCfg = libraryStore.getAppConfig().network;
   try {
     const result = await multiGallery.search({
       source,
@@ -1613,6 +1705,8 @@ app.get('/api/gallery/unified', async (req, res) => {
       category: String(req.query.category || ''),
       sort: String(req.query.sort || ''),
       safeOnly: req.query.safeOnly === '1' || req.query.safeOnly === 'true',
+      gelbooruUserId: String(req.query.gelbooruUserId || netCfg.gelbooruUserId || ''),
+      gelbooruApiKey: String(req.query.gelbooruApiKey || netCfg.gelbooruApiKey || ''),
     });
     res.json(result);
   } catch (err) {

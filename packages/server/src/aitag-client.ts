@@ -4,16 +4,87 @@ import path from 'node:path';
 import https from 'node:https';
 import http from 'node:http';
 import tls from 'node:tls';
+import net from 'node:net';
+import zlib from 'node:zlib';
+import { execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
-export function nodeHttpGet(
+let cachedFallbackProxy: { checkedAt: number; url: string } | null = null;
+
+async function probeTcpPort(host: string, port: number, timeoutMs = 500): Promise<boolean> {
+  return new Promise((resolve) => {
+    const sock = net.connect({ host, port });
+    const done = (ok: boolean) => {
+      sock.removeAllListeners();
+      sock.destroy();
+      resolve(ok);
+    };
+    sock.setTimeout(timeoutMs, () => done(false));
+    sock.once('connect', () => done(true));
+    sock.once('error', () => done(false));
+  });
+}
+
+async function detectReachableLocalProxy(): Promise<string> {
+  if (cachedFallbackProxy && Date.now() - cachedFallbackProxy.checkedAt < 60_000) {
+    return cachedFallbackProxy.url;
+  }
+  const candidates: string[] = [];
+  if (process.env.LANGBAI_AUTO_PROXY) candidates.push(process.env.LANGBAI_AUTO_PROXY.trim());
+  if (process.platform === 'win32') {
+    try {
+      const out = execSync(
+        'reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyServer',
+        { encoding: 'utf-8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] },
+      );
+      const m = out.match(/ProxyServer\s+REG_SZ\s+(.+)/i);
+      const raw = m?.[1]?.trim() || '';
+      if (raw) {
+        const entry = raw.includes('=')
+          ? (raw.split(';').find((s) => /^https?=/i.test(s))?.split('=')[1] ?? '')
+          : raw;
+        if (entry) candidates.push(entry.startsWith('http') ? entry : `http://${entry}`);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  for (const cand of [...new Set(candidates)]) {
+    try {
+      const u = new URL(cand.startsWith('http') ? cand : `http://${cand}`);
+      const port = Number(u.port) || 80;
+      const isLoopback = u.hostname === '127.0.0.1' || u.hostname === 'localhost';
+      if (!isLoopback || (await probeTcpPort(u.hostname, port))) {
+        cachedFallbackProxy = { checkedAt: Date.now(), url: u.toString().replace(/\/$/, '') };
+        return cachedFallbackProxy.url;
+      }
+    } catch {
+      // skip invalid
+    }
+  }
+  cachedFallbackProxy = { checkedAt: Date.now(), url: '' };
+  return '';
+}
+
+function decompressBody(raw: Buffer, encoding?: string | string[]): Buffer {
+  const enc = (Array.isArray(encoding) ? encoding[0] : encoding || '').toLowerCase().trim();
+  try {
+    if (enc === 'gzip') return zlib.gunzipSync(raw);
+    if (enc === 'deflate') return zlib.inflateSync(raw);
+    if (enc === 'br') return zlib.brotliDecompressSync(raw);
+  } catch {
+    // return raw if decompression fails
+  }
+  return raw;
+}
+
+function singleHttpGet(
   urlStr: string,
   headers: Record<string, string>,
-  timeoutMs = 25_000,
-  redirects = 4,
+  proxyEnv: string,
+  timeoutMs: number,
+  redirects: number,
 ): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: Buffer }> {
-  const proxyEnv = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || '';
-
   return new Promise((resolve, reject) => {
     const parsed = new URL(urlStr);
 
@@ -23,12 +94,15 @@ export function nodeHttpGet(
       if ([301, 302, 303, 307, 308].includes(status) && loc && redirects > 0) {
         res.resume();
         const nextUrl = new URL(loc, parsed).toString();
-        nodeHttpGet(nextUrl, headers, timeoutMs, redirects - 1).then(resolve, reject);
+        singleHttpGet(nextUrl, headers, proxyEnv, timeoutMs, redirects - 1).then(resolve, reject);
         return;
       }
       const chunks: Buffer[] = [];
       res.on('data', (c: Buffer) => chunks.push(c));
-      res.on('end', () => resolve({ status, headers: res.headers, body: Buffer.concat(chunks) }));
+      res.on('end', () => {
+        const body = decompressBody(Buffer.concat(chunks), res.headers['content-encoding']);
+        resolve({ status, headers: res.headers, body });
+      });
       res.on('error', reject);
     };
 
@@ -80,6 +154,31 @@ export function nodeHttpGet(
     });
     req.on('error', reject);
   });
+}
+
+export async function nodeHttpGet(
+  urlStr: string,
+  headers: Record<string, string>,
+  timeoutMs = 25_000,
+  redirects = 4,
+): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: Buffer }> {
+  const explicitProxy =
+    process.env.HTTPS_PROXY ||
+    process.env.https_proxy ||
+    process.env.HTTP_PROXY ||
+    process.env.http_proxy ||
+    '';
+
+  const autoProxy = explicitProxy || (await detectReachableLocalProxy());
+  try {
+    return await singleHttpGet(urlStr, headers, autoProxy, timeoutMs, redirects);
+  } catch (err) {
+    // If proxy failed (e.g. stale port), retry direct (allows TUN/VPN to route)
+    if (autoProxy) {
+      return singleHttpGet(urlStr, headers, '', timeoutMs, redirects);
+    }
+    throw err;
+  }
 }
 
 const API_BASE = 'https://aitag.win';
@@ -350,7 +449,9 @@ export class AitagClient {
             ? 'https://nax.moe/'
             : parsed.hostname.includes('tags.gallery')
               ? 'https://tags.gallery/'
-              : `${API_BASE}/`;
+              : parsed.hostname.includes('quicktagcloud.com')
+                ? 'https://novelai.quicktagcloud.com/'
+                : `${API_BASE}/`;
     const res = await nodeHttpGet(imageUrl, {
       Referer: referer,
       'User-Agent': 'Langbai-NovelAI-Studio/Online-Gallery-Client',

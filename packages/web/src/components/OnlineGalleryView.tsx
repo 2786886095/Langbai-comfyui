@@ -440,13 +440,38 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
             <AlertCircle className="w-8 h-8 text-rose-500 mx-auto" />
             <div className="text-sm font-semibold text-ink-primary">无法连接 {activeSourceMeta.label}</div>
             <div className="text-xs text-ink-muted">{error}</div>
-            <button
-              type="button"
-              onClick={() => void fetchCurrent()}
-              className="mt-2 px-4 py-1.5 rounded-lg bg-accent text-white text-xs font-medium"
-            >
-              重新加载
-            </button>
+            <div className="flex items-center justify-center gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => void fetchCurrent()}
+                className="px-4 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium"
+              >
+                重新加载
+              </button>
+              <a
+                href={
+                  source === 'gelbooru'
+                    ? 'https://gelbooru.com/'
+                    : source === 'tags-gallery'
+                      ? 'https://tags.gallery/v4-5'
+                      : source === 'nax'
+                        ? 'https://nax.moe/'
+                        : source === 'quicktag'
+                          ? 'https://novelai.quicktagcloud.com/'
+                          : source === 'safebooru'
+                            ? 'https://safebooru.donmai.us/'
+                            : source === 'danbooru' || source === 'artist-ranking'
+                              ? 'https://danbooru.donmai.us/'
+                              : 'https://aitag.win/'
+                }
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-surface-subtle hover:bg-surface-hover border border-border-subtle text-xs text-ink-secondary"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                浏览器打开原站
+              </a>
+            </div>
           </div>
         ) : loading && (source === 'aitag' ? aitagItems.length === 0 : unifiedItems.length === 0) ? (
           <div className="h-full flex items-center justify-center gap-2 text-xs text-ink-muted">

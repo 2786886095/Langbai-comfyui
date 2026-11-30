@@ -123,9 +123,11 @@ export class MultiGalleryClient {
     category?: string;
     sort?: string;
     safeOnly?: boolean;
+    gelbooruUserId?: string;
+    gelbooruApiKey?: string;
   }): Promise<UnifiedGalleryPage> {
     const page = Math.max(1, Math.min(500, Math.floor(Number(params.page) || 1)));
-    const pageSize = [12, 24, 36, 48].includes(Number(params.pageSize)) ? Number(params.pageSize) : 24;
+    const pageSize = [12, 24, 36, 48, 60].includes(Number(params.pageSize)) ? Number(params.pageSize) : 24;
     const query = (params.query ?? '').trim();
 
     switch (params.source) {
@@ -134,9 +136,16 @@ export class MultiGalleryClient {
       case 'safebooru':
         return this.searchDanbooru('safebooru', query, page, pageSize, true);
       case 'gelbooru':
-        return this.searchGelbooru(query, page, pageSize, Boolean(params.safeOnly));
+        return this.searchGelbooru(
+          query,
+          page,
+          pageSize,
+          Boolean(params.safeOnly),
+          params.gelbooruUserId,
+          params.gelbooruApiKey,
+        );
       case 'quicktag':
-        return this.searchQuickTag(query, params.collectionId || '', page, pageSize);
+        return this.searchQuickTag(query, params.collectionId || '', page, pageSize, Boolean(params.safeOnly));
       case 'nax':
         return this.searchNax(query, params.collectionId || '', page);
       case 'tags-gallery':
@@ -245,6 +254,8 @@ export class MultiGalleryClient {
     page: number,
     pageSize: number,
     safeOnly: boolean,
+    customUserId?: string,
+    customApiKey?: string,
   ): Promise<UnifiedGalleryPage> {
     const tokens = query
       .split(/[\s,，]+/)
@@ -254,7 +265,9 @@ export class MultiGalleryClient {
       tokens.push('rating:general');
     }
     const tagStr = tokens.join(' ');
-    const key = `gelbooru:${tagStr}:${page}:${pageSize}`;
+    const userId = (customUserId || '').trim() || DEFAULT_GELBOORU_USER_ID;
+    const apiKey = (customApiKey || '').trim() || DEFAULT_GELBOORU_API_KEY;
+    const key = `gelbooru:${tagStr}:${page}:${pageSize}:${userId}`;
 
     return getCached(key, 5 * 60_000, async () => {
       const u = new URL('https://gelbooru.com/index.php');
@@ -264,8 +277,8 @@ export class MultiGalleryClient {
       u.searchParams.set('json', '1');
       u.searchParams.set('pid', String(page - 1));
       u.searchParams.set('limit', String(pageSize));
-      u.searchParams.set('api_key', DEFAULT_GELBOORU_API_KEY);
-      u.searchParams.set('user_id', DEFAULT_GELBOORU_USER_ID);
+      u.searchParams.set('api_key', apiKey);
+      u.searchParams.set('user_id', userId);
       if (tagStr) u.searchParams.set('tags', tagStr);
 
       const res = await nodeHttpGet(u.toString(), {
@@ -273,8 +286,13 @@ export class MultiGalleryClient {
         Referer: 'https://gelbooru.com/',
         'User-Agent': USER_AGENT,
       });
+      if (res.status === 429) {
+        throw new Error(
+          'Gelbooru 公共凭证当前触发限流 (HTTP 429)。可在「设置 → 网络与内核」填写免费个人 Gelbooru User ID 与 API Key，或先使用 Danbooru / Safebooru。',
+        );
+      }
       if (res.status < 200 || res.status >= 300) {
-        throw new Error(`Gelbooru 请求失败 (HTTP ${res.status}，可能限流，请稍后再试)`);
+        throw new Error(`Gelbooru 请求失败 (HTTP ${res.status})`);
       }
       const data = JSON.parse(res.body.toString('utf-8')) as {
         '@attributes'?: { count?: number };
@@ -322,107 +340,153 @@ export class MultiGalleryClient {
     collectionId: string,
     page: number,
     pageSize: number,
+    safeOnly: boolean,
   ): Promise<UnifiedGalleryPage> {
-    const catalog = await getCached('quicktag:catalog', 10 * 60_000, async () => {
-      const res = await nodeHttpGet('https://novelai.quicktagcloud.com/data-source.json', {
+    const fetchQuickJson = async (url: string) => {
+      const res = await nodeHttpGet(url, {
         Accept: 'application/json',
         Referer: 'https://novelai.quicktagcloud.com/',
         'User-Agent': USER_AGENT,
       });
-      if (res.status < 200 || res.status >= 300) throw new Error(`QuickTagCloud 请求失败 (HTTP ${res.status})`);
-      return JSON.parse(res.body.toString('utf-8')) as {
-        baseUrl?: string;
-        releaseBaseUrl?: string;
-        media?: { baseUrl?: string; imagePrefix?: string };
-        codexes?: Array<Record<string, unknown>>;
+      if (res.status < 200 || res.status >= 300) {
+        throw new Error(`QuickTagCloud 请求失败 (HTTP ${res.status})`);
+      }
+      return JSON.parse(res.body.toString('utf-8')) as Record<string, unknown>;
+    };
+
+    const catalog = await getCached('quicktag:catalog:v2', 30 * 60_000, async () => {
+      const source = await fetchQuickJson('https://novelai.quicktagcloud.com/data-source.json');
+      const baseUrl = String(source.baseUrl || '').trim().replace(/\/+$/, '');
+      const pointerName = String(source.pointer || '').trim();
+      if (!baseUrl || !pointerName) {
+        throw new Error('QuickTagCloud 数据源格式异常');
+      }
+      const pointer = await fetchQuickJson(new URL(pointerName, `${baseUrl}/`).toString());
+      const release = String(pointer.release || '').trim();
+      if (!release) throw new Error('QuickTagCloud release 指针无效');
+      const releaseBaseUrl = `${baseUrl}/releases/${encodeURIComponent(release)}/`;
+      const [codexesRaw, mediaRaw] = await Promise.all([
+        fetchQuickJson(`${releaseBaseUrl}codexes.json`),
+        fetchQuickJson(`${releaseBaseUrl}media.json`),
+      ]);
+      const media = (mediaRaw && typeof mediaRaw === 'object' ? mediaRaw : {}) as Record<string, unknown>;
+      const codexes = Array.isArray(codexesRaw) ? (codexesRaw as Array<Record<string, unknown>>) : [];
+      return {
+        baseUrl,
+        release,
+        releaseBaseUrl,
+        media: {
+          baseUrl: String(media.baseUrl || 'https://assets.quicktagcloud.com').replace(/\/+$/, ''),
+          imagePrefix: String(media.imagePrefix || 'images').replace(/^\/+|\/+$/g, ''),
+          originalPrefix: String(media.originalPrefix || 'originals').replace(/^\/+|\/+$/g, ''),
+        },
+        codexes,
       };
     });
 
-    const codexes = Array.isArray(catalog.codexes) ? catalog.codexes : [];
-    const baseMedia = (catalog.media?.baseUrl || catalog.baseUrl || 'https://novelai.quicktagcloud.com').replace(/\/+$/, '');
-    const imgPrefix = (catalog.media?.imagePrefix || '').replace(/^\/+|\/+$/g, '');
+    const encodePath = (p: string) =>
+      p
+        .split('/')
+        .map((seg) => {
+          try {
+            return encodeURIComponent(decodeURIComponent(seg));
+          } catch {
+            return encodeURIComponent(seg);
+          }
+        })
+        .join('/');
 
-    const resolveImg = (raw: unknown, assetBase?: string) => {
-      const s = String(raw || '').trim();
-      if (!s) return '';
-      if (/^https?:\/\//i.test(s)) return s;
-      const root = (assetBase || baseMedia).replace(/\/+$/, '');
-      const clean = s.replace(/^\/+/, '');
-      if (imgPrefix && !clean.startsWith(imgPrefix)) return `${root}/${imgPrefix}/${clean}`;
-      return `${root}/${clean}`;
+    const quickAssetUrl = (
+      codex: Record<string, unknown>,
+      file: string,
+      kind: 'image' | 'original' = 'image',
+      assetCodexId = '',
+    ) => {
+      const clean = String(file || '').trim();
+      if (!clean) return '';
+      if (/^https?:\/\//i.test(clean)) return clean;
+      const assetPathMode = String(codex.assetPathMode || '');
+      const assetBaseUrl = String(codex.assetBaseUrl || '');
+      if (assetPathMode === 'relative' && assetBaseUrl) {
+        return new URL(encodePath(clean), `${assetBaseUrl.replace(/\/+$/, '')}/`).toString();
+      }
+      const prefix = kind === 'original' ? catalog.media.originalPrefix : catalog.media.imagePrefix;
+      const col = assetCodexId || String(codex.coverCodexId || '') || String(codex.id || '');
+      return `${catalog.media.baseUrl}/${encodePath(prefix)}/${encodePath(col)}/${encodePath(clean)}`;
     };
 
-    const collections = codexes.map((c) => ({
+    const availableCodexes = catalog.codexes.filter((c) => !safeOnly || !c.nsfw);
+    const collections = availableCodexes.map((c) => ({
       id: String(c.id || ''),
       title: String(c.title || c.id || ''),
       subtitle: String(c.author || ''),
       count: Number(c.entryCount || 0),
     }));
 
-    const activeCodex = collectionId ? codexes.find((c) => String(c.id) === collectionId) : codexes[0];
-    if (!activeCodex || !activeCodex.dataUrl) {
-      return {
-        source: 'quicktag',
-        page: 1,
-        pageSize,
-        total: collections.length,
-        hasMore: false,
-        collections,
-        items: codexes.map((c) => {
-          const cover = resolveImg(c.cover, String(c.assetBaseUrl || ''));
-          return {
-            source: 'quicktag',
-            id: String(c.id),
-            kind: 'collection',
-            collectionId: String(c.id),
-            title: String(c.title || c.id),
-            author: String(c.author || ''),
-            previewUrl: cover,
-            displayUrl: cover,
-            downloadUrl: cover,
-            entryCount: Number(c.entryCount || 0),
-          };
-        }),
-      };
+    const activeCodex =
+      (collectionId ? availableCodexes.find((c) => String(c.id) === collectionId) : availableCodexes[0]) ??
+      availableCodexes[0];
+
+    if (!activeCodex) {
+      return { source: 'quicktag', page: 1, pageSize, total: 0, hasMore: false, collections, items: [] };
     }
 
-    const codexUrl = new URL(String(activeCodex.dataUrl), catalog.releaseBaseUrl || catalog.baseUrl || 'https://novelai.quicktagcloud.com/').toString();
-    const codexData = await getCached(`quicktag:codex:${activeCodex.id}`, 10 * 60_000, async () => {
-      const res = await nodeHttpGet(codexUrl, {
-        Accept: 'application/json',
-        Referer: 'https://novelai.quicktagcloud.com/',
-        'User-Agent': USER_AGENT,
-      });
-      if (res.status < 200 || res.status >= 300) throw new Error(`QuickTagCloud 合集加载失败 (HTTP ${res.status})`);
-      return JSON.parse(res.body.toString('utf-8')) as { entries?: Array<Record<string, unknown>> };
+    const activeId = String(activeCodex.id);
+    const codexUrl =
+      String(activeCodex.dataUrl || '').trim() ||
+      `${catalog.releaseBaseUrl}${encodePath(`${activeId}.json`)}`;
+
+    const codexData = await getCached(`quicktag:codex:${catalog.release}:${activeId}`, 30 * 60_000, async () => {
+      const parsed = await fetchQuickJson(codexUrl);
+      const entries = Array.isArray(parsed.entries) ? (parsed.entries as Array<Record<string, unknown>>) : [];
+      return { entries };
     });
 
     const q = query.toLowerCase();
-    const assetBase = String(activeCodex.assetBaseUrl || baseMedia);
-    const entries = (Array.isArray(codexData.entries) ? codexData.entries : []).filter((e) => {
+    const entries = codexData.entries.filter((e) => {
+      if (safeOnly && (e.nsfw === true || e.r18 === true)) return false;
       if (!q) return true;
-      return `${e.title || ''} ${e.name || ''} ${e.prompt || ''} ${e.tag || ''} ${e.category || ''}`.toLowerCase().includes(q);
+      const hay = `${e.title || ''} ${e.name || ''} ${e.tags || ''} ${e.prompt || ''} ${e.note || ''} ${Array.isArray(e.path) ? e.path.join(' ') : ''}`.toLowerCase();
+      return hay.includes(q);
     });
 
     const start = (page - 1) * pageSize;
     const slice = entries.slice(start, start + pageSize);
     const items: UnifiedGalleryItem[] = slice.map((e, idx) => {
-      const prompt = String(e.prompt || e.tag || e.tags || '');
-      const imgRaw = e.image || e.cover || e.preview || (Array.isArray(e.images) ? e.images[0] : '');
-      const imgUrl = resolveImg(imgRaw, assetBase);
+      const prompt = String(e.tags ?? e.prompt ?? e.tag ?? '');
+      const assetCodexId = String(e.assetCodexId || activeId);
+      let previewPath = '';
+      let originalPath = '';
+      if (Array.isArray(e.images) && e.images.length > 0) {
+        const first = e.images[0];
+        if (typeof first === 'string') {
+          previewPath = first;
+          originalPath = first;
+        } else if (first && typeof first === 'object') {
+          const obj = first as Record<string, unknown>;
+          previewPath = String(obj.path ?? obj.image ?? '');
+          originalPath = String(obj.original ?? previewPath);
+        }
+      } else {
+        previewPath = String(e.image ?? e.cover ?? e.preview ?? '');
+        originalPath = String(e.original ?? previewPath);
+      }
+      const previewUrl = quickAssetUrl(activeCodex, previewPath, 'image', assetCodexId);
+      const downloadUrl = quickAssetUrl(activeCodex, originalPath, 'original', assetCodexId) || previewUrl;
+      const entryId = String(e.id || `${activeId}_${start + idx + 1}`);
       return {
         source: 'quicktag',
-        id: String(e.id || `${activeCodex.id}-${start + idx}`),
+        id: entryId,
         kind: 'work',
-        collectionId: String(activeCodex.id),
+        collectionId: activeId,
         title: String(e.title || e.name || prompt.slice(0, 40) || `Entry #${start + idx + 1}`),
-        author: String(activeCodex.author || activeCodex.title || 'QuickTagCloud'),
-        previewUrl: imgUrl,
-        displayUrl: imgUrl,
-        downloadUrl: imgUrl,
+        author: String(e.credit || e.author || activeCodex.author || activeCodex.title || 'QuickTagCloud'),
+        previewUrl,
+        displayUrl: previewUrl,
+        downloadUrl,
         prompt,
-        negativePrompt: String(e.negativePrompt || e.uc || ''),
-        sourceUrl: 'https://novelai.quicktagcloud.com/',
+        negativePrompt: String(e.negative ?? e.negativePrompt ?? e.uc ?? ''),
+        sourceUrl: `https://novelai.quicktagcloud.com/?codex=${encodeURIComponent(activeId)}`,
       };
     });
 
@@ -445,7 +509,7 @@ export class MultiGalleryClient {
       model: c.model,
     }));
 
-    const key = `nax:${activeCol}:${page}`;
+    const key = `nax:v2:${activeCol}:${page}`;
     const parsed = await getCached(key, 10 * 60_000, async () => {
       const u = new URL('https://nax.moe/');
       u.searchParams.set('gallery', activeCol);
@@ -454,22 +518,37 @@ export class MultiGalleryClient {
         u.searchParams.set('page', String(page));
       }
       const res = await nodeHttpGet(u.toString(), {
-        Accept: 'text/html,*/*',
-        Referer: 'https://nax.moe/',
+        Accept: 'text/html',
         'User-Agent': USER_AGENT,
       });
       if (res.status < 200 || res.status >= 300) throw new Error(`NAX 请求失败 (HTTP ${res.status})`);
       const html = res.body.toString('utf-8');
       const items: UnifiedGalleryItem[] = [];
       const seen = new Set<string>();
-      const imgRegex = /https:\/\/cdn\.zele\.st\/data\/NAX\/Images\/[^"'\\s<>]+\.(?:webp|png|jpe?g|avif)/gi;
-      let m: RegExpExecArray | null;
-      while ((m = imgRegex.exec(html)) !== null) {
-        const imgUrl = m[0];
-        if (seen.has(imgUrl)) continue;
-        seen.add(imgUrl);
-        const fileName = decodeURIComponent(imgUrl.split('/').pop() || '');
-        const tag = fileName.replace(/\.(?:webp|png|jpe?g|avif)$/i, '').replaceAll('_', ' ');
+
+      const getAttr = (tag: string, attr: string) => {
+        const m = new RegExp(`(?:^|\\s)${attr}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag);
+        return decodeHtml(m?.[1] ?? m?.[2] ?? '');
+      };
+
+      for (const m of html.matchAll(/<img\b[^>]{0,3072}>/gi)) {
+        const src = getAttr(m[0], 'src');
+        if (!src) continue;
+        let parsedImg: URL;
+        try {
+          parsedImg = new URL(src);
+        } catch {
+          continue;
+        }
+        if (parsedImg.origin !== 'https://cdn.zele.st') continue;
+        const pathMatch = /^\/data\/NAX\/Images\/([^/]+)\/([^/]+\.(?:webp|png|jpe?g|avif))$/i.exec(parsedImg.pathname);
+        if (!pathMatch || pathMatch[1] !== activeCol) continue;
+        if (seen.has(parsedImg.href)) continue;
+        seen.add(parsedImg.href);
+
+        const rawAlt = getAttr(m[0], 'alt').replace(/^An image depicting\s+/i, '').trim();
+        const fileName = decodeURIComponent(pathMatch[2]);
+        const tag = rawAlt || fileName.replace(/\.(?:webp|png|jpe?g|avif)$/i, '').replaceAll('_', ' ');
         items.push({
           source: 'nax',
           id: `${activeCol}:${fileName}`,
@@ -477,25 +556,39 @@ export class MultiGalleryClient {
           collectionId: activeCol,
           title: tag,
           author: 'u/Carlyone (NAX)',
-          previewUrl: imgUrl,
-          displayUrl: imgUrl,
-          downloadUrl: imgUrl,
+          previewUrl: parsedImg.href,
+          displayUrl: parsedImg.href,
+          downloadUrl: parsedImg.href,
           prompt: tag,
           sourceUrl: u.toString(),
         });
       }
-      return items;
+
+      let maxPage = page;
+      for (const a of html.matchAll(/<a\b[^>]{0,1000}>/gi)) {
+        if (!getAttr(a[0], 'class').split(/\s+/).includes('page-link')) continue;
+        const href = getAttr(a[0], 'href');
+        try {
+          const linkUrl = new URL(href, 'https://nax.moe/');
+          const pNum = Number(linkUrl.searchParams.get('page'));
+          if (Number.isInteger(pNum) && pNum > maxPage) maxPage = pNum;
+        } catch {
+          // ignore
+        }
+      }
+
+      return { items, maxPage };
     });
 
     const q = query.toLowerCase();
-    const filtered = q ? parsed.filter((x) => x.title.toLowerCase().includes(q)) : parsed;
+    const filtered = q ? parsed.items.filter((x) => x.title.toLowerCase().includes(q)) : parsed.items;
 
     return {
       source: 'nax',
       page,
       pageSize: filtered.length || 24,
       total: filtered.length,
-      hasMore: parsed.length >= 20,
+      hasMore: page < parsed.maxPage,
       collections,
       items: filtered,
     };
@@ -509,54 +602,89 @@ export class MultiGalleryClient {
     sort: string,
   ): Promise<UnifiedGalleryPage> {
     const cat = TAGS_GALLERY_CATEGORIES.some((c) => c.id === category) ? category : 'artist';
-    const key = `tagsgallery:${cat}:${query}:${page}:${sort}`;
-    return getCached(key, 10 * 60_000, async () => {
+    const offset = (page - 1) * pageSize;
+    const upstreamPage = Math.floor(offset / 100) + 1;
+    const key = `tagsgallery:v2:${cat}:${query}:${upstreamPage}:${sort}`;
+
+    const parsed = await getCached(key, 10 * 60_000, async () => {
       const u = new URL(cat === 'artist' ? '/v4-5' : `/v4-5/${cat}`, 'https://tags.gallery');
-      if (page > 1) u.searchParams.set('p', String(page));
+      if (upstreamPage > 1) u.searchParams.set('p', String(upstreamPage));
       if (query) u.searchParams.set('q', query);
       if (sort === 'count' || sort === 'name') u.searchParams.set('s', sort);
 
       const res = await nodeHttpGet(u.toString(), {
-        Accept: 'text/html,*/*',
+        Accept: 'text/html',
         Referer: 'https://tags.gallery/',
         'User-Agent': USER_AGENT,
       });
-      if (res.status < 200 || res.status >= 300) {
-        throw new Error(`TAGs·V4.5 请求失败 (HTTP ${res.status}，可能需代理访问)`);
+      if (res.status === 403) {
+        throw new Error('TAGs·V4.5 当前出口 IP 触发了 Cloudflare 盾/人机验证 (HTTP 403)，请切换代理节点或在浏览器中打开原站。');
       }
-      const html = res.body.toString('utf-8');
+      if (res.status < 200 || res.status >= 300) {
+        throw new Error(`TAGs·V4.5 请求失败 (HTTP ${res.status}，请检查网络代理)`);
+      }
+      const html = res.body
+        .toString('utf-8')
+        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+        .replace(/<!--[\s\S]*?-->/g, '');
+      const plain = decodeHtml(html.replace(/<[^>]*>/g, ' '));
+      const countMatch = plain.match(/hits=\s*([\d,]+)/);
+      const total = countMatch ? Number(countMatch[1].replaceAll(',', '')) : 0;
+
+      const parseAttrs = (raw: string) =>
+        Object.fromEntries(
+          [...raw.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map((m) => [
+            m[1].toLowerCase(),
+            decodeHtml(m[2] ?? m[3] ?? ''),
+          ]),
+        );
+
       const items: UnifiedGalleryItem[] = [];
       for (const m of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
-        const attrs = m[1] || '';
-        const aria = attrs.match(/aria-label=["']Open detail:\s*([^"']+)["']/i)?.[1];
-        const href = attrs.match(/href=["']([^"']+)["']/i)?.[1];
-        if (!aria || !href || !href.startsWith(`/${cat}/`)) continue;
-        const tag = decodeHtml(aria);
-        const imgSrc = (m[2] || '').match(/<img\b[^>]*src=["']([^"']+)["']/i)?.[1] || '';
-        const imgUrl = imgSrc ? new URL(imgSrc, 'https://tags.gallery').toString() : '';
+        const attrs = parseAttrs(m[1] || '');
+        const aria = attrs['aria-label'] || '';
+        const href = attrs.href || '';
+        if (!aria.startsWith('Open detail: ')) continue;
+        if (!href.startsWith(`/${cat}/`) || href.includes('?') || href.includes('#')) continue;
+        const tag = aria.slice('Open detail: '.length);
+        const inner = m[2] || '';
+        const imgAttrs = parseAttrs(inner.match(/<img\b([^>]*)>/i)?.[1] ?? '');
+        const srcAttrs = parseAttrs(inner.match(/<source\b([^>]*)>/i)?.[1] ?? '');
+        const rawImg = imgAttrs.src ? new URL(imgAttrs.src, 'https://tags.gallery').toString() : '';
+        const rawSrcset = srcAttrs.srcset?.split(/\s|,/)[0]
+          ? new URL(srcAttrs.srcset.split(/\s|,/)[0], 'https://tags.gallery').toString()
+          : '';
+        const previewUrl = rawSrcset || rawImg;
+        const displayUrl = rawImg || rawSrcset;
         items.push({
           source: 'tags-gallery',
           id: href.slice(1),
           kind: 'work',
           title: tag,
           author: cat === 'artist' ? tag : 'TAGs·V4.5',
-          previewUrl: imgUrl,
-          displayUrl: imgUrl,
-          downloadUrl: imgUrl,
+          previewUrl,
+          displayUrl,
+          downloadUrl: displayUrl,
+          width: Number(imgAttrs.width) || 0,
+          height: Number(imgAttrs.height) || 0,
           prompt: tag,
           sourceUrl: `https://tags.gallery${href}`,
         });
       }
-      return {
-        source: 'tags-gallery',
-        page,
-        pageSize,
-        total: items.length,
-        hasMore: items.length >= 24,
-        collections: TAGS_GALLERY_CATEGORIES.map((c) => ({ id: c.id, title: c.label })),
-        items: items.slice(0, pageSize),
-      };
+      return { total: total || items.length, items };
     });
+
+    const sliceStart = offset % 100;
+    const pageItems = parsed.items.slice(sliceStart, sliceStart + pageSize);
+    return {
+      source: 'tags-gallery',
+      page,
+      pageSize,
+      total: parsed.total,
+      hasMore: offset + pageItems.length < parsed.total,
+      collections: TAGS_GALLERY_CATEGORIES.map((c) => ({ id: c.id, title: c.label })),
+      items: pageItems,
+    };
   }
 
   private async searchArtistRanking(query: string, page: number, pageSize: number): Promise<UnifiedGalleryPage> {

@@ -519,6 +519,8 @@ export const api = {
           outputDir: string;
           filenamePrefix: string;
           closeAction: 'ask' | 'tray' | 'quit';
+          gelbooruUserId?: string;
+          gelbooruApiKey?: string;
         };
         resolutionPresets: Array<{ id: string; label: string; w: number; h: number; builtin?: boolean }>;
       };

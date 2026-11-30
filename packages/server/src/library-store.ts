@@ -77,6 +77,8 @@ export interface AppConfigState {
     outputDir: string;
     filenamePrefix: string;
     closeAction: 'ask' | 'tray' | 'quit';
+    gelbooruUserId?: string;
+    gelbooruApiKey?: string;
   };
   resolutionPresets: ResolutionPresetItem[];
 }
