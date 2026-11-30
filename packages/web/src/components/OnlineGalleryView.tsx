@@ -36,7 +36,7 @@ const GALLERY_SOURCES: Array<{ id: GallerySourceId; label: string; desc: string 
   { id: 'gelbooru', label: 'Gelbooru', desc: '海量标签图库 · 已内置公共访问凭据' },
   { id: 'quicktag', label: 'QuickTagCloud', desc: '多套提示词法典合集与实拍样例图' },
   { id: 'nax', label: 'NAX 标签实验', desc: 'V5 / V4.5 / V4 画师、角色、发型对照实验' },
-  { id: 'tags-gallery', label: 'TAGs · V4.5', desc: '9 大维度标签样例对照库' },
+  { id: 'tags-gallery', label: 'TAGs · V5 / V4.5', desc: 'NovelAI V5 (4,100+ 画师) 与 V4.5 9 大维度标签样例对照库' },
   { id: 'artist-ranking', label: '画师排行榜', desc: 'Danbooru 画师热度榜 · 一键查作品/复制 Tag' },
 ];
 
@@ -142,6 +142,7 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
   const [safeOnly, setSafeOnly] = useState(true);
   const [collectionId, setCollectionId] = useState('');
   const [tagsCategory, setTagsCategory] = useState('artist');
+  const [tagsVersion, setTagsVersion] = useState<'v5' | 'v4-5'>('v5');
   const [page, setPage] = useState(1);
   const [pageInput, setPageInput] = useState('1');
 
@@ -209,6 +210,7 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
           pageSize: targetSource === 'artist-ranking' ? 12 : 24,
           collectionId: overrideCollection,
           category: targetSource === 'tags-gallery' ? tagsCategory : undefined,
+          modelVersion: targetSource === 'tags-gallery' ? tagsVersion : undefined,
           sort: targetSource === 'danbooru' || targetSource === 'safebooru' || targetSource === 'gelbooru' ? booruSort : undefined,
           safeOnly: targetSource === 'safebooru' ? true : safeOnly,
         });
@@ -232,7 +234,7 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
   useEffect(() => {
     setPageInput(String(page));
     void fetchCurrent(source, page, query, collectionId);
-  }, [source, page, aitagSort, booruSort, timeRange, safeOnly, collectionId, tagsCategory]);
+  }, [source, page, aitagSort, booruSort, timeRange, safeOnly, collectionId, tagsCategory, tagsVersion]);
 
   const jumpToPage = () => {
     const parsed = Math.floor(Number(pageInput));
@@ -307,6 +309,24 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
             <p className="text-xs text-ink-muted mt-0.5">{activeSourceMeta.desc}</p>
           </div>
           <div className="flex items-center gap-2">
+            {source === 'tags-gallery' && (
+              <div className="inline-flex rounded-lg bg-surface-subtle border border-border-subtle p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => { setTagsVersion('v5'); setTagsCategory('artist'); setPage(1); }}
+                  className={`px-2.5 py-1 rounded-md font-medium transition-colors ${tagsVersion === 'v5' ? 'bg-panel text-accent shadow-xs' : 'text-ink-secondary'}`}
+                >
+                  V5 (最新)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setTagsVersion('v4-5'); setPage(1); }}
+                  className={`px-2.5 py-1 rounded-md font-medium transition-colors ${tagsVersion === 'v4-5' ? 'bg-panel text-accent shadow-xs' : 'text-ink-secondary'}`}
+                >
+                  V4.5
+                </button>
+              </div>
+            )}
             {(source === 'danbooru' || source === 'safebooru' || source === 'gelbooru') && (
               <div className="inline-flex rounded-lg bg-surface-subtle border border-border-subtle p-0.5 text-xs">
                 <button
@@ -488,7 +508,7 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
                   source === 'gelbooru'
                     ? 'https://gelbooru.com/'
                     : source === 'tags-gallery'
-                      ? 'https://tags.gallery/v4-5'
+                      ? `https://tags.gallery/${tagsVersion}`
                       : source === 'nax'
                         ? 'https://nax.moe/'
                         : source === 'quicktag'

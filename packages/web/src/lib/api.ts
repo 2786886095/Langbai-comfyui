@@ -439,6 +439,7 @@ export const api = {
     collectionId?: string;
     category?: string;
     sort?: string;
+    modelVersion?: 'v5' | 'v4-5';
     safeOnly?: boolean;
   }) => {
     const qs = new URLSearchParams({ source: params.source });
@@ -448,6 +449,7 @@ export const api = {
     if (params.collectionId) qs.set('collectionId', params.collectionId);
     if (params.category) qs.set('category', params.category);
     if (params.sort) qs.set('sort', params.sort);
+    if (params.modelVersion) qs.set('modelVersion', params.modelVersion);
     if (params.safeOnly) qs.set('safeOnly', '1');
     return req<{
       source: string;

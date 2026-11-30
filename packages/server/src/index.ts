@@ -1704,6 +1704,7 @@ app.get('/api/gallery/unified', async (req, res) => {
       collectionId: String(req.query.collectionId || ''),
       category: String(req.query.category || ''),
       sort: String(req.query.sort || ''),
+      modelVersion: req.query.modelVersion === 'v4-5' ? 'v4-5' : 'v5',
       safeOnly: req.query.safeOnly === '1' || req.query.safeOnly === 'true',
       gelbooruUserId: String(req.query.gelbooruUserId || netCfg.gelbooruUserId || ''),
       gelbooruApiKey: String(req.query.gelbooruApiKey || netCfg.gelbooruApiKey || ''),

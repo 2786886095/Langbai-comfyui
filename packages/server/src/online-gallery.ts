@@ -123,6 +123,7 @@ export class MultiGalleryClient {
     collectionId?: string;
     category?: string;
     sort?: string;
+    modelVersion?: 'v5' | 'v4-5';
     safeOnly?: boolean;
     gelbooruUserId?: string;
     gelbooruApiKey?: string;
@@ -151,7 +152,14 @@ export class MultiGalleryClient {
       case 'nax':
         return this.searchNax(query, params.collectionId || '', page, pageSize);
       case 'tags-gallery':
-        return this.searchTagsGallery(params.category || 'artist', query, page, pageSize, params.sort || 'score');
+        return this.searchTagsGallery(
+          params.category || 'artist',
+          query,
+          page,
+          pageSize,
+          params.sort || 'score',
+          params.modelVersion === 'v4-5' ? 'v4-5' : 'v5',
+        );
       case 'artist-ranking':
         return this.searchArtistRanking(query, page, pageSize);
     }
@@ -597,29 +605,31 @@ export class MultiGalleryClient {
     page: number,
     pageSize: number,
     sort: string,
+    modelVersion: 'v5' | 'v4-5' = 'v5',
   ): Promise<UnifiedGalleryPage> {
     const cat = TAGS_GALLERY_CATEGORIES.some((c) => c.id === category) ? category : 'artist';
+    const ver = modelVersion === 'v4-5' ? 'v4-5' : 'v5';
     const offset = (page - 1) * pageSize;
     const upstreamPage = Math.floor(offset / 100) + 1;
-    const key = `tagsgallery:v2:${cat}:${query}:${upstreamPage}:${sort}`;
+    const key = `tagsgallery:v3:${ver}:${cat}:${query}:${upstreamPage}:${sort}`;
 
     const parsed = await getCached(key, 10 * 60_000, async () => {
-      const u = new URL(cat === 'artist' ? '/v4-5' : `/v4-5/${cat}`, 'https://tags.gallery');
+      const basePath = cat === 'artist' ? `/${ver}` : `/${ver}/${cat}`;
+      const u = new URL(basePath, 'https://tags.gallery');
       if (upstreamPage > 1) u.searchParams.set('p', String(upstreamPage));
       if (query) u.searchParams.set('q', query);
       if (sort === 'count' || sort === 'name') u.searchParams.set('s', sort);
 
       const res = await nodeHttpGet(u.toString(), {
         Accept: 'text/html',
-        'Accept-Language': 'en-US,en;q=0.9',
         Referer: 'https://tags.gallery/',
         'User-Agent': USER_AGENT,
       });
       if (res.status === 403) {
-        throw new Error('TAGs·V4.5 当前出口 IP 触发了 Cloudflare 盾/人机验证 (HTTP 403)，请切换代理节点或在浏览器中打开原站。');
+        throw new Error(`TAGs·${ver.toUpperCase()} 当前出口 IP 触发了 Cloudflare 盾/人机验证 (HTTP 403)，请切换代理节点或在浏览器中打开原站。`);
       }
       if (res.status < 200 || res.status >= 300) {
-        throw new Error(`TAGs·V4.5 请求失败 (HTTP ${res.status}，请检查网络代理)`);
+        throw new Error(`TAGs·${ver.toUpperCase()} 请求失败 (HTTP ${res.status}，请检查网络代理)`);
       }
       const html = res.body
         .toString('utf-8')
@@ -639,20 +649,22 @@ export class MultiGalleryClient {
 
       const items: UnifiedGalleryItem[] = [];
       const seenIds = new Set<string>();
+      const validPrefixes = [`/${cat}/`, `/${ver}/${cat}/`];
       for (const m of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
         const attrs = parseAttrs(m[1] || '');
         const href = attrs.href || '';
-        if (!href.startsWith(`/${cat}/`) || href.includes('?') || href.includes('#')) continue;
+        const matchedPrefix = validPrefixes.find((p) => href.startsWith(p));
+        if (!matchedPrefix || href.includes('?') || href.includes('#')) continue;
         const inner = m[2] || '';
         if (!/<img\b/i.test(inner) && !attrs['aria-label']) continue;
-        const itemId = href.slice(1);
+        const itemId = `${ver}:${href.slice(1)}`;
         if (seenIds.has(itemId)) continue;
         seenIds.add(itemId);
 
         const imgAttrs = parseAttrs(inner.match(/<img\b([^>]*)>/i)?.[1] ?? '');
         const srcAttrs = parseAttrs(inner.match(/<source\b([^>]*)>/i)?.[1] ?? '');
         const aria = (attrs['aria-label'] || attrs.title || '').replace(/^(?:Open detail|詳細を開く|打开详情|打開詳情|상세 열기)[:：]\s*/i, '').trim();
-        const tag = imgAttrs.alt?.trim() || aria || decodeURIComponent(href.slice(cat.length + 2)).replaceAll('_', ' ');
+        const tag = imgAttrs.alt?.trim() || aria || decodeURIComponent(href.slice(matchedPrefix.length)).replaceAll('_', ' ');
         const rawImg = imgAttrs.src ? new URL(imgAttrs.src, 'https://tags.gallery').toString() : '';
         const rawSrcset = srcAttrs.srcset?.split(/\s|,/)[0]
           ? new URL(srcAttrs.srcset.split(/\s|,/)[0], 'https://tags.gallery').toString()
@@ -664,7 +676,7 @@ export class MultiGalleryClient {
           id: itemId,
           kind: 'work',
           title: tag,
-          author: cat === 'artist' ? tag : 'TAGs·V4.5',
+          author: cat === 'artist' ? tag : `TAGs·${ver.toUpperCase()}`,
           previewUrl,
           displayUrl,
           downloadUrl: displayUrl,
