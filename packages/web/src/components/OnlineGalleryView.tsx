@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Search,
@@ -150,6 +150,7 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
   const [error, setError] = useState<string | null>(null);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
+  const fetchSeqRef = useRef(0);
 
   // AITag data
   const [aitagItems, setAitagItems] = useState<Awaited<ReturnType<typeof api.searchGallery>>['items']>([]);
@@ -187,8 +188,11 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
     overrideQuery = query,
     overrideCollection = collectionId,
   ) => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setError(null);
+    setUnifiedItems([]);
+    setAitagItems([]);
     try {
       if (targetSource === 'aitag') {
         const res = await api.searchGallery({
@@ -199,6 +203,7 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
           sort: aitagSort,
           timeRange: aitagSort === 'monthly' && timeRange === 'all' ? 'current' : timeRange,
         });
+        if (seq !== fetchSeqRef.current) return;
         setAitagItems(res.items);
         setTotal(res.total);
         setHasMore(targetPage * 12 < res.total);
@@ -214,6 +219,7 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
           sort: targetSource === 'danbooru' || targetSource === 'safebooru' || targetSource === 'gelbooru' ? booruSort : undefined,
           safeOnly: targetSource === 'safebooru' ? true : safeOnly,
         });
+        if (seq !== fetchSeqRef.current) return;
         setUnifiedItems(res.items);
         setTotal(res.total);
         setHasMore(res.hasMore);
@@ -225,9 +231,10 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
         }
       }
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
       setError(err instanceof Error ? err.message : '在线画廊加载失败');
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) setLoading(false);
     }
   };
 
@@ -250,11 +257,19 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
   };
 
   const switchSource = (next: GallerySourceId) => {
+    if (next === source) return;
+    fetchSeqRef.current += 1;
     setSource(next);
     setPage(1);
+    setPageInput('1');
+    setTotal(0);
+    setHasMore(false);
+    setUnifiedItems([]);
+    setAitagItems([]);
     setCollectionId('');
     setCollections([]);
     setError(null);
+    setLoading(true);
   };
 
   const openAitagDetail = async (id: number) => {
