@@ -430,6 +430,38 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, name: 'Langbai ComfyUI Workbench', version: '1.0.0', clientId: CLIENT_ID });
 });
 
+app.get('/api/mcp/client-config', (_req, res) => {
+  const serverUrl = `http://127.0.0.1:${PORT}`;
+  const electronExec = process.env.LANGBAI_ELECTRON_EXEC?.trim();
+  const mcpEntry =
+    process.env.LANGBAI_MCP_ENTRY?.trim() ||
+    path.resolve(process.cwd(), '../mcp-server/dist/index.js');
+
+  const serverConfig = electronExec
+    ? {
+        command: electronExec,
+        args: [mcpEntry],
+        env: {
+          ELECTRON_RUN_AS_NODE: '1',
+          LANGBAI_SERVER_URL: serverUrl,
+        },
+      }
+    : {
+        command: 'node',
+        args: [mcpEntry],
+        env: {
+          LANGBAI_SERVER_URL: serverUrl,
+        },
+      };
+
+  res.json({
+    packaged: Boolean(electronExec),
+    mcpServers: {
+      'langbai-comfyui': serverConfig,
+    },
+  });
+});
+
 // Full workbench state snapshot
 app.get('/api/state', async (_req, res) => {
   const state = store.getState();

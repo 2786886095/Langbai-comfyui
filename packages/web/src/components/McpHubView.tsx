@@ -101,27 +101,44 @@ export const McpHubView: React.FC<McpHubViewProps> = ({ events, onToast }) => {
   };
 
   const serverOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:3900';
-  const mcpConfigJson = JSON.stringify(
-    {
-      mcpServers: {
-        'langbai-comfyui': {
-          command: 'node',
-          args: ['./packages/mcp-server/dist/index.js'],
-          env: {
-            LANGBAI_SERVER_URL: serverOrigin,
+  const [mcpConfigJson, setMcpConfigJson] = useState<string>(() =>
+    JSON.stringify(
+      {
+        mcpServers: {
+          'langbai-comfyui': {
+            command: 'node',
+            args: ['./packages/mcp-server/dist/index.js'],
+            env: {
+              LANGBAI_SERVER_URL: serverOrigin,
+            },
           },
         },
       },
-    },
-    null,
-    2
+      null,
+      2,
+    ),
   );
 
+  useEffect(() => {
+    void fetch('/api/mcp/client-config')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { mcpServers?: unknown } | null) => {
+        if (d?.mcpServers) {
+          setMcpConfigJson(JSON.stringify({ mcpServers: d.mcpServers }, null, 2));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   const copyConfig = async () => {
-    await navigator.clipboard.writeText(mcpConfigJson);
-    setCopied(true);
-    onToast('已复制 MCP 客户端配置 JSON');
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      await navigator.clipboard.writeText(mcpConfigJson);
+      setCopied(true);
+      onToast('已复制可直接运行的 MCP 客户端配置 JSON');
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      onToast('复制失败，请手动选中上方 JSON 文本复制');
+    }
   };
 
   return (

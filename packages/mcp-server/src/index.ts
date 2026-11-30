@@ -281,23 +281,25 @@ server.tool(
 // 9. Manage instances (Local / Remote / Colab)
 server.tool(
   'manage_instances',
-  'List, activate, probe, or add ComfyUI instances (local-external, local-managed, remote, or colab).',
+  'List, activate, probe, auto-detect, add, stop (power off local/Colab instance), or delete ComfyUI instances.',
   {
-    action: z.enum(['list', 'activate', 'probe', 'add']).describe('Instance management action'),
-    instanceId: z.string().optional().describe('Target instance ID (for activate/probe)'),
+    action: z.enum(['list', 'activate', 'probe', 'auto_detect', 'add', 'stop', 'delete']).describe('Instance management action'),
+    instanceId: z.string().optional().describe('Target instance ID (for activate/probe/stop/delete)'),
     instance: z
       .object({
+        id: z.string().optional(),
         name: z.string(),
         type: z.enum(['local-managed', 'local-external', 'remote', 'colab']),
         url: z.string(),
         authHeader: z.string().optional(),
       })
       .optional()
-      .describe('New instance definition (for add)'),
+      .describe('New or updated instance definition (for add)'),
   },
   async ({ action, instanceId, instance }) =>
     trackedTool('manage_instances', { action, instanceId }, async () => {
       if (action === 'list') return await apiRequest('/api/instances');
+      if (action === 'auto_detect') return await apiRequest('/api/instances/auto-detect', { method: 'POST' });
       if (action === 'activate' && instanceId) {
         return await apiRequest(`/api/instances/${encodeURIComponent(instanceId)}/activate`, {
           method: 'POST',
@@ -306,6 +308,16 @@ server.tool(
       if (action === 'probe' && instanceId) {
         return await apiRequest(`/api/instances/${encodeURIComponent(instanceId)}/probe`, {
           method: 'POST',
+        });
+      }
+      if (action === 'stop' && instanceId) {
+        return await apiRequest(`/api/instances/${encodeURIComponent(instanceId)}/stop`, {
+          method: 'POST',
+        });
+      }
+      if (action === 'delete' && instanceId) {
+        return await apiRequest(`/api/instances/${encodeURIComponent(instanceId)}`, {
+          method: 'DELETE',
         });
       }
       if (action === 'add' && instance) {
@@ -703,6 +715,94 @@ server.tool(
         return await apiRequest(`/api/gallery/search?page=${page}&q=${encodeURIComponent(query || '')}`);
       }
       return await apiRequest(`/api/gallery/unified?source=${encodeURIComponent(source)}&page=${page}&q=${encodeURIComponent(query || '')}`);
+    })
+);
+
+// 23. Full workflow studio controls (rename, duplicate, reset, delete, seedPolicy, loraStack, pin/unpin)
+server.tool(
+  'manage_workflow_studio',
+  'Manage workflow metadata and studio controls: rename, duplicate, reset to preset defaults, delete, set seedPolicy (randomize/fixed/increment), set quick loraStack, or pin/unpin any parameter in Focus Mode.',
+  {
+    action: z.enum(['rename', 'duplicate', 'reset', 'delete', 'set_seed_policy', 'set_lora_stack', 'pin_param']),
+    workflowId: z.string().optional().describe('Target workflow ID (defaults to active workflow for pin_param)'),
+    name: z.string().optional(),
+    seedPolicy: z.enum(['randomize', 'fixed', 'increment']).optional(),
+    loraStack: z
+      .array(
+        z.object({
+          id: z.string(),
+          name: z.string(),
+          strengthModel: z.number(),
+          strengthClip: z.number(),
+          enabled: z.boolean(),
+        }),
+      )
+      .optional(),
+    paramId: z.string().optional(),
+    pinned: z.boolean().optional(),
+  },
+  async (args) =>
+    trackedTool('manage_workflow_studio', { action: args.action, workflowId: args.workflowId }, async () => {
+      if (args.action === 'pin_param' && args.paramId !== undefined && args.pinned !== undefined) {
+        return await apiRequest('/api/workflows/active/pin', {
+          method: 'POST',
+          body: JSON.stringify({ paramId: args.paramId, pinned: args.pinned }),
+        });
+      }
+      const wfId = args.workflowId;
+      if (!wfId) throw new Error('workflowId is required for this manage_workflow_studio action');
+      if (args.action === 'rename' && args.name) {
+        return await apiRequest(`/api/workflows/${encodeURIComponent(wfId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ name: args.name }),
+        });
+      }
+      if (args.action === 'set_seed_policy' && args.seedPolicy) {
+        return await apiRequest(`/api/workflows/${encodeURIComponent(wfId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ seedPolicy: args.seedPolicy }),
+        });
+      }
+      if (args.action === 'set_lora_stack' && args.loraStack) {
+        return await apiRequest(`/api/workflows/${encodeURIComponent(wfId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ loraStack: args.loraStack }),
+        });
+      }
+      if (args.action === 'duplicate') {
+        return await apiRequest(`/api/workflows/${encodeURIComponent(wfId)}/duplicate`, { method: 'POST' });
+      }
+      if (args.action === 'reset') {
+        return await apiRequest(`/api/workflows/${encodeURIComponent(wfId)}/reset`, { method: 'POST' });
+      }
+      if (args.action === 'delete') {
+        return await apiRequest(`/api/workflows/${encodeURIComponent(wfId)}`, { method: 'DELETE' });
+      }
+      throw new Error('Invalid manage_workflow_studio arguments');
+    })
+);
+
+// 24. Detect & one-click install missing custom node packs for the active workflow
+server.tool(
+  'install_missing_nodes',
+  'Install missing ComfyUI custom node GitHub repositories into the local ComfyUI custom_nodes directory (with automatic requirements.txt installation).',
+  {
+    repos: z
+      .array(
+        z.object({
+          repoUrl: z.string().describe('GitHub HTTPS repo URL'),
+          packTitle: z.string().optional(),
+        }),
+      )
+      .min(1)
+      .describe('List of missing custom node repositories to install'),
+  },
+  async ({ repos }) =>
+    trackedTool('install_missing_nodes', { count: repos.length }, async () => {
+      return await apiRequest('/api/nodes/install-missing', {
+        method: 'POST',
+        body: JSON.stringify({ repos }),
+      }, 180_000);
     })
 );
 

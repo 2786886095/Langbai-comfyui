@@ -133,6 +133,7 @@ async function startEmbeddedServer(): Promise<{ port: number; ok: boolean; stder
   const rawBase = app.isPackaged ? app.getAppPath() : path.resolve(__dirname, '..');
   const appBase = app.isPackaged ? rawBase.replace(/app\.asar$/i, 'app.asar.unpacked') : rawBase;
   const serverEntry = path.join(appBase, 'bundled', 'server.cjs');
+  const mcpEntry = path.join(appBase, 'bundled', 'mcp-server.cjs');
   const webDist = path.join(appBase, 'bundled', 'web');
   const dataDir = path.join(app.getPath('userData'), 'workbench-data');
   closeAction = loadSavedCloseAction(dataDir);
@@ -162,6 +163,8 @@ async function startEmbeddedServer(): Promise<{ port: number; ok: boolean; stder
       LANGBAI_PORT: String(serverPort),
       LANGBAI_WEB_DIST: webDist,
       LANGBAI_DATA_DIR: dataDir,
+      LANGBAI_MCP_ENTRY: mcpEntry,
+      ...(app.isPackaged ? { LANGBAI_ELECTRON_EXEC: process.execPath } : {}),
       ...(autoProxy ? { LANGBAI_AUTO_PROXY: autoProxy } : {}),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
