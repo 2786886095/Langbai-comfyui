@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import https from 'node:https';
 import http from 'node:http';
+import tls from 'node:tls';
 import { createHash } from 'node:crypto';
 
 export function nodeHttpGet(
@@ -11,27 +12,69 @@ export function nodeHttpGet(
   timeoutMs = 25_000,
   redirects = 4,
 ): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: Buffer }> {
+  const proxyEnv = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || '';
+
   return new Promise((resolve, reject) => {
     const parsed = new URL(urlStr);
+
+    const handleResponse = (res: http.IncomingMessage) => {
+      const status = res.statusCode ?? 0;
+      const loc = res.headers.location;
+      if ([301, 302, 303, 307, 308].includes(status) && loc && redirects > 0) {
+        res.resume();
+        const nextUrl = new URL(loc, parsed).toString();
+        nodeHttpGet(nextUrl, headers, timeoutMs, redirects - 1).then(resolve, reject);
+        return;
+      }
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => resolve({ status, headers: res.headers, body: Buffer.concat(chunks) }));
+      res.on('error', reject);
+    };
+
+    if (proxyEnv && parsed.protocol === 'https:') {
+      try {
+        const proxyUrl = new URL(proxyEnv.startsWith('http') ? proxyEnv : `http://${proxyEnv}`);
+        const targetPort = Number(parsed.port) || 443;
+        const connectReq = http.request({
+          host: proxyUrl.hostname,
+          port: Number(proxyUrl.port) || 80,
+          method: 'CONNECT',
+          path: `${parsed.hostname}:${targetPort}`,
+          timeout: timeoutMs,
+        });
+        connectReq.on('connect', (proxyRes, socket) => {
+          if (proxyRes.statusCode !== 200) {
+            socket.destroy();
+            reject(new Error(`代理连接失败 HTTP ${proxyRes.statusCode}`));
+            return;
+          }
+          const req = https.get(
+            {
+              host: parsed.hostname,
+              port: targetPort,
+              path: `${parsed.pathname}${parsed.search}`,
+              headers,
+              agent: false,
+              createConnection: () => tls.connect({ socket, servername: parsed.hostname }),
+              timeout: timeoutMs,
+            },
+            handleResponse,
+          );
+          req.on('timeout', () => req.destroy(new Error('请求超时')));
+          req.on('error', reject);
+        });
+        connectReq.on('timeout', () => connectReq.destroy(new Error('代理连接超时')));
+        connectReq.on('error', reject);
+        connectReq.end();
+        return;
+      } catch {
+        // fall through to direct request
+      }
+    }
+
     const mod = parsed.protocol === 'http:' ? http : https;
-    const req = mod.get(
-      parsed,
-      { headers, timeout: timeoutMs },
-      (res) => {
-        const status = res.statusCode ?? 0;
-        const loc = res.headers.location;
-        if ([301, 302, 303, 307, 308].includes(status) && loc && redirects > 0) {
-          res.resume();
-          const nextUrl = new URL(loc, parsed).toString();
-          nodeHttpGet(nextUrl, headers, timeoutMs, redirects - 1).then(resolve, reject);
-          return;
-        }
-        const chunks: Buffer[] = [];
-        res.on('data', (c: Buffer) => chunks.push(c));
-        res.on('end', () => resolve({ status, headers: res.headers, body: Buffer.concat(chunks) }));
-        res.on('error', reject);
-      },
-    );
+    const req = mod.get(parsed, { headers, timeout: timeoutMs }, handleResponse);
     req.on('timeout', () => {
       req.destroy(new Error('请求超时'));
     });
@@ -69,7 +112,14 @@ export interface AitagWorkSummary {
   totalView: number;
   totalBookmarks: number;
   imageCount: number;
-  thumbPath?: string;
+  thumbUrl?: string;
+}
+
+export function buildAitagImageUrl(assetBaseUrl: string, image: { authorId: string; imageType: string; fileName: string }): string {
+  if (!image.authorId || !image.imageType || !image.fileName) return '';
+  const base = assetBaseUrl.replace(/\/+$/, '');
+  const segs = [image.imageType, image.authorId, `${image.fileName}.webp`].map((p) => encodeURIComponent(p)).join('/');
+  return `${base}/${segs}`;
 }
 
 export interface AitagImage {
@@ -222,11 +272,29 @@ export class AitagClient {
     const rawItems = Array.isArray(raw.items) ? raw.items : [];
     const normalized = rawItems.map(normalizeWork).filter((w) => w.id > 0);
     const sliceStart = clientOffset - (apiPage - 1) * AITAG_API_PAGE_SIZE;
+    const pageItems = normalized.slice(sliceStart, sliceStart + pageSize);
+
+    // Enrich thumbnails using exact AITag CDN path: <assetBase>/<imageType>/<authorId>/<fileName>.webp
+    const cfg = await this.getConfig().catch(() => ({ assetBaseUrl: 'https://ai-img.10118899.xyz/', availableYears: [], availableMonths: [] }));
+    await Promise.all(
+      pageItems.map(async (item) => {
+        try {
+          const detail = await this.getWork(item.id);
+          const first = detail.images[0];
+          if (first) {
+            item.thumbUrl = buildAitagImageUrl(cfg.assetBaseUrl, first);
+          }
+        } catch {
+          // ignore individual thumbnail fetch failure
+        }
+      }),
+    );
+
     const result = {
       page,
       pageSize,
       total: Math.max(0, asNum(raw.total)),
-      items: normalized.slice(sliceStart, sliceStart + pageSize),
+      items: pageItems,
     };
     this.searchCache.set(key, { expires: Date.now() + DATA_CACHE_TTL_MS, value: result });
     return result;

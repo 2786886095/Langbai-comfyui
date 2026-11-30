@@ -178,11 +178,21 @@ export class MultiGalleryClient {
       };
 
       const primaryHost = source === 'safebooru' ? 'https://safebooru.donmai.us' : 'https://danbooru.donmai.us';
-      let res = await tryHost(primaryHost);
       let usedHost = primaryHost;
-      if (res.status === 403 && source === 'safebooru') {
-        usedHost = 'https://danbooru.donmai.us';
-        res = await tryHost(usedHost);
+      let res: Awaited<ReturnType<typeof nodeHttpGet>>;
+      try {
+        res = await tryHost(primaryHost);
+        if (res.status === 403 && source === 'safebooru') {
+          usedHost = 'https://danbooru.donmai.us';
+          res = await tryHost(usedHost);
+        }
+      } catch (err) {
+        if (source === 'safebooru') {
+          usedHost = 'https://danbooru.donmai.us';
+          res = await tryHost(usedHost);
+        } else {
+          throw err;
+        }
       }
       if (res.status < 200 || res.status >= 300) {
         throw new Error(`${source} 请求失败 (HTTP ${res.status})`);

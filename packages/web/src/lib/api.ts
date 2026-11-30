@@ -375,6 +375,7 @@ export const api = {
         totalView: number;
         totalBookmarks: number;
         imageCount: number;
+        thumbUrl?: string;
       }>;
     }>(`/api/gallery/search?${qs.toString()}`);
   },

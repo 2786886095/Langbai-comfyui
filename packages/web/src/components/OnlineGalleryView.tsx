@@ -85,14 +85,11 @@ function proxyImg(rawUrl: string): string {
   return `/api/gallery/image?url=${encodeURIComponent(rawUrl)}`;
 }
 
-function buildAitagThumb(assetBase: string, workId: number, userId: string): string {
-  const base = assetBase.endsWith('/') ? assetBase : `${assetBase}/`;
-  return proxyImg(`${base}${userId}/${workId}_p0.jpg`);
-}
-
-function buildAitagImg(assetBase: string, authorId: string, fileName: string): string {
-  const base = assetBase.endsWith('/') ? assetBase : `${assetBase}/`;
-  return proxyImg(`${base}${authorId}/${fileName}`);
+function buildAitagImg(assetBase: string, imageType: string, authorId: string, fileName: string): string {
+  if (!authorId || !imageType || !fileName) return '';
+  const base = assetBase.replace(/\/+$/, '');
+  const segs = [imageType, authorId, `${fileName}.webp`].map((p) => encodeURIComponent(p)).join('/');
+  return proxyImg(`${base}/${segs}`);
 }
 
 interface Props {
@@ -429,13 +426,17 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
                 onClick={() => void openAitagDetail(work.id)}
                 className="group text-left rounded-xl bg-panel border border-border-subtle hover:border-accent overflow-hidden flex flex-col transition-all"
               >
-                <div className="relative aspect-[4/5] bg-surface-subtle overflow-hidden">
-                  <img
-                    src={buildAitagThumb(assetBase, work.id, work.userId)}
-                    alt={work.title}
-                    loading="lazy"
-                    className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                  />
+                <div className="relative aspect-[4/5] bg-surface-subtle overflow-hidden flex items-center justify-center">
+                  {work.thumbUrl ? (
+                    <img
+                      src={proxyImg(work.thumbUrl)}
+                      alt={work.title}
+                      loading="lazy"
+                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                    />
+                  ) : (
+                    <span className="text-xs text-ink-muted px-3 text-center">无缩略图</span>
+                  )}
                   {work.imageCount > 1 && (
                     <span className="absolute top-2 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/65 text-white text-[10px] font-mono">
                       <Images className="w-3 h-3" /> {work.imageCount}
@@ -596,8 +597,8 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
                   <div className="flex items-center gap-2">
                     {activeAitagImg && (
                       <a
-                        href={buildAitagImg(assetBase, activeAitagImg.authorId, activeAitagImg.fileName)}
-                        download={activeAitagImg.fileName}
+                        href={buildAitagImg(assetBase, activeAitagImg.imageType, activeAitagImg.authorId, activeAitagImg.fileName)}
+                        download={`${activeAitagImg.fileName}.webp`}
                         className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-surface-subtle border border-border-subtle text-xs text-ink-primary"
                       >
                         <Download className="w-3.5 h-3.5" /> 下载
@@ -612,7 +613,7 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
                   <div className="flex-1 bg-canvas p-4 flex flex-col items-center justify-center overflow-hidden gap-3">
                     {activeAitagImg && (
                       <img
-                        src={buildAitagImg(assetBase, activeAitagImg.authorId, activeAitagImg.fileName)}
+                        src={buildAitagImg(assetBase, activeAitagImg.imageType, activeAitagImg.authorId, activeAitagImg.fileName)}
                         alt={activeAitagImg.fileName}
                         className="max-h-full max-w-full object-contain rounded-lg shadow-lg"
                       />
