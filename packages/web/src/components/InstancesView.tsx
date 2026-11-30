@@ -277,6 +277,24 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                   </button>
+                  {(inst.status === 'online' || inst.type === 'colab' || inst.type === 'local-managed') && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const r = await api.stopInstance(inst.id);
+                          onToast(r.message);
+                          await onRefreshState();
+                        } catch (err) {
+                          onToast(err instanceof Error ? err.message : '关闭实例失败');
+                        }
+                      }}
+                      className="btn-secondary rounded-md p-1.5 text-rose-500 hover:bg-rose-500/15 hover:border-rose-500/40"
+                      title={inst.type === 'colab' ? '释放 Colab 算力停止计费' : '关闭此本机 ComfyUI 实例并释放显存'}
+                    >
+                      <Power className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   {instances.length > 1 && inst.type !== 'local-managed' && (
                     <button
                       type="button"

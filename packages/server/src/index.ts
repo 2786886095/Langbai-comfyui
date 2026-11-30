@@ -509,6 +509,77 @@ app.post('/api/instances/auto-detect', async (_req, res) => {
   res.json({ found: false, message: '未在 8188 / 8189 / 8000 端口检测到运行中的 ComfyUI' });
 });
 
+app.post('/api/instances/:id/stop', async (req, res) => {
+  const inst = store.getState().instances.find((i) => i.id === req.params.id);
+  if (!inst) {
+    res.status(404).json({ error: 'Instance not found' });
+    return;
+  }
+
+  if (inst.type === 'colab') {
+    const result = await colabManager.shutdownRuntime(inst);
+    if (result.success) {
+      inst.status = 'offline';
+      store.save();
+      broadcast('instances:updated', store.getState().instances);
+    }
+    res.json({ ok: result.success, message: result.message });
+    return;
+  }
+
+  if (inst.type === 'local-managed') {
+    kernelManager.stopLocalComfy();
+    inst.status = 'offline';
+    store.save();
+    broadcast('instances:updated', store.getState().instances);
+    res.json({ ok: true, message: `已停止托管内核 ${inst.name}` });
+    return;
+  }
+
+  // Local external ComfyUI (only loopback 127.0.0.1 / localhost allowed)
+  try {
+    const u = new URL(inst.url);
+    const isLocal = u.hostname === '127.0.0.1' || u.hostname === 'localhost';
+    const portNum = Number(u.port) || (u.protocol === 'https:' ? 443 : 80);
+    if (!isLocal || !Number.isInteger(portNum) || portNum < 1024) {
+      res.status(400).json({ error: '远程服务器不支持从本机直接强杀进程，请在远端主机关闭。' });
+      return;
+    }
+
+    if (process.platform === 'win32') {
+      const out = execSync('netstat -ano -p tcp', { encoding: 'utf-8', timeout: 4000 });
+      const pids = new Set<string>();
+      for (const line of out.split(/\r?\n/)) {
+        if (!line.includes('LISTENING')) continue;
+        const cols = line.trim().split(/\s+/);
+        const localAddr = cols[1] || '';
+        const pid = cols[cols.length - 1] || '';
+        if ((localAddr.endsWith(`:${portNum}`)) && /^\d+$/.test(pid) && Number(pid) > 4) {
+          pids.add(pid);
+        }
+      }
+      if (pids.size === 0) {
+        inst.status = 'offline';
+        store.save();
+        broadcast('instances:updated', store.getState().instances);
+        res.json({ ok: true, message: `端口 ${portNum} 当前未在运行` });
+        return;
+      }
+      for (const pid of pids) {
+        execSync(`taskkill /PID ${pid} /T /F`, { timeout: 5000, stdio: 'ignore' });
+      }
+      inst.status = 'offline';
+      store.save();
+      broadcast('instances:updated', store.getState().instances);
+      res.json({ ok: true, message: `已关闭本机实例 ${inst.name}（端口 ${portNum}，已释放显存）` });
+      return;
+    }
+    res.status(400).json({ error: '当前系统暂不支持按端口自动关闭外部进程' });
+  } catch (err) {
+    res.status(500).json({ error: `关闭实例失败：${err instanceof Error ? err.message : String(err)}` });
+  }
+});
+
 app.delete('/api/instances/:id', (req, res) => {
   const ok = store.deleteInstance(req.params.id);
   if (!ok) {

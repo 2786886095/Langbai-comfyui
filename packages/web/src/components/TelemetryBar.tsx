@@ -85,9 +85,11 @@ export const TelemetryBar: React.FC<TelemetryBarProps> = ({
       {/* Left: Brand + Active Instance Pill (Strictly single-line, zero wrap!) */}
       <div className="app-no-drag flex items-center gap-3 min-w-0">
         <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
-          <div className="h-7 w-7 rounded-md bg-[#2563EB] text-white flex items-center justify-center font-mono font-bold text-xs shadow-sm">
-            LB
-          </div>
+          <img
+            src="/icon.png"
+            alt="Langbai ComfyUI"
+            className="h-7 w-7 rounded-md object-cover shadow-sm ring-1 ring-blue-500/30"
+          />
           <span className="hidden sm:inline text-sm font-semibold text-zinc-900 dark:text-[#ECEFF5] whitespace-nowrap">
             Langbai ComfyUI
           </span>

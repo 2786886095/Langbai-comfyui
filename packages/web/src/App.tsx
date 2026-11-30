@@ -455,8 +455,56 @@ export default function App() {
 
   if (!snapshot) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-sm font-mono text-zinc-400">
-        正在加载 Langbai ComfyUI 工作台...
+      <div className="h-screen w-screen overflow-hidden flex items-center justify-center bg-canvas p-6 select-none">
+        <motion.div
+          initial={{ opacity: 0, scale: 0.96, y: 8 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          transition={{ type: 'spring', stiffness: 320, damping: 28 }}
+          className="w-full max-w-[680px] h-[360px] rounded-2xl bg-panel border border-border-subtle shadow-2xl overflow-hidden grid grid-cols-12"
+        >
+          <div className="col-span-6 p-7 flex flex-col justify-between relative z-10">
+            <div className="space-y-3">
+              <div className="flex items-center gap-3">
+                <img
+                  src="/icon.png"
+                  alt="Langbai ComfyUI"
+                  className="w-12 h-12 rounded-xl object-cover shadow-md ring-1 ring-accent/30"
+                />
+                <div>
+                  <div className="text-base font-bold text-ink-primary tracking-tight">Langbai ComfyUI</div>
+                  <div className="text-[11px] text-accent font-medium">Workbench · Desktop</div>
+                </div>
+              </div>
+              <p className="text-xs text-ink-muted leading-relaxed pt-1">
+                零连线 ComfyUI 创作工作台 · 支持 Anima / Moss / Krea 2、51 万多语言词库、8 大在线画廊与 22 项全权限 MCP
+              </p>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="h-1.5 w-full rounded-full bg-surface-subtle overflow-hidden">
+                <motion.div
+                  initial={{ x: '-100%' }}
+                  animate={{ x: '100%' }}
+                  transition={{ repeat: Infinity, duration: 1.35, ease: 'easeInOut' }}
+                  className="h-full w-1/2 rounded-full bg-gradient-to-r from-blue-400 via-blue-500 to-indigo-500"
+                />
+              </div>
+              <div className="text-[11px] font-mono text-ink-muted flex items-center justify-between">
+                <span>正在唤醒工作台与本地算力...</span>
+                <span className="text-accent">v1.0</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="col-span-6 relative overflow-hidden bg-gradient-to-br from-blue-500/10 to-indigo-500/10">
+            <img
+              src="/splash-furina.webp"
+              alt="Furina Splash"
+              className="w-full h-full object-cover object-top"
+            />
+            <div className="pointer-events-none absolute inset-y-0 left-0 w-16 bg-gradient-to-r from-[rgb(var(--c-panel))] to-transparent" />
+          </div>
+        </motion.div>
       </div>
     );
   }

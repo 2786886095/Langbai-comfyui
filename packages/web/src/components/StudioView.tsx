@@ -1282,8 +1282,14 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 className="absolute right-0 top-1/2 -translate-y-1/2 z-10 flex items-center gap-1 pl-2 pr-1.5 py-2.5 rounded-l-xl border border-r-0 border-border-subtle bg-panel/95 backdrop-blur-md shadow-lg text-xs font-medium text-ink-secondary hover:text-accent hover:bg-panel transition-colors"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
-                <span className="[writing-mode:vertical-rl] tracking-wider">
-                  图库 {filteredJobs.length > 0 ? `(${filteredJobs.length})` : ''}
+                <span className="flex flex-col items-center leading-tight gap-0.5">
+                  <span>图</span>
+                  <span>库</span>
+                  {filteredJobs.length > 0 && (
+                    <span className="mt-0.5 min-w-[18px] text-center rounded-full bg-accent/15 text-accent font-mono text-[10px] px-1 py-0.5 leading-none">
+                      {filteredJobs.length}
+                    </span>
+                  )}
                 </span>
               </motion.button>
             )}

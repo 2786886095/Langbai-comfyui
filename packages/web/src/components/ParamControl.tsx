@@ -15,6 +15,70 @@ interface ParamControlProps {
   hideLabelWhenMatchesNode?: boolean;
 }
 
+const PARAM_MEANINGS: Record<string, string> = {
+  unet_name: '扩散主模型',
+  ckpt_name: '大模型权重',
+  clip_name: '文本编码器',
+  clip_name1: '文本编码器 1',
+  clip_name2: '文本编码器 2',
+  vae_name: 'VAE 解码器',
+  lora_name: 'LoRA 权重',
+  control_net_name: 'ControlNet 模型',
+  model_name: '模型文件',
+  width: '画面宽度',
+  height: '画面高度',
+  batch_size: '单批张数',
+  steps: '采样步数',
+  cfg: '提示词相关性',
+  guidance: '引导强度',
+  seed: '随机种子',
+  noise_seed: '噪声种子',
+  sampler_name: '采样算法',
+  scheduler: '步长调度器',
+  denoise: '重绘幅度',
+  strength: '控制强度',
+  strength_model: '模型权重',
+  strength_clip: '文本权重',
+  start_percent: '起始生效',
+  end_percent: '结束生效',
+  shift: '时间步偏移',
+  weight_dtype: '量化精度',
+  type: '编码器架构',
+  device: '运行设备',
+  image: '输入底图',
+  mask: '重绘遮罩',
+  filename_prefix: '保存前缀',
+  fps: '视频帧率',
+  length: '视频帧数',
+  frame_rate: '视频帧率',
+  upscale_by: '放大倍率',
+  scale_by: '缩放倍率',
+  megapixels: '目标像素',
+  clip_skip: 'CLIP 跳过层',
+  stop_at_clip_layer: 'CLIP 跳过层',
+  eta: '随机扰动',
+  s_churn: '噪声搅动',
+  positive: '正向提示词',
+  negative: '负向提示词',
+};
+
+function getParamMeaning(param: CompiledParam): string {
+  const key = param.inputKey.toLowerCase();
+  if (PARAM_MEANINGS[key]) return PARAM_MEANINGS[key];
+  if (key.includes('lora')) return 'LoRA 权重';
+  if (key.includes('vae')) return 'VAE 解码器';
+  if (key.includes('clip') || key.includes('text_encoder')) return '文本编码器';
+  if (key.includes('unet') || key.includes('ckpt') || key.includes('model')) return '模型权重';
+  if (key.includes('seed')) return '随机种子';
+  if (key.includes('step')) return '采样步数';
+  if (key.includes('cfg') || key.includes('guidance')) return '引导相关性';
+  if (key.includes('denoise')) return '重绘幅度';
+  if (key.includes('strength') || key.includes('weight')) return '作用强度';
+  if (key.includes('width')) return '画面宽度';
+  if (key.includes('height')) return '画面高度';
+  return '';
+}
+
 export const ParamControl: React.FC<ParamControlProps> = ({
   param,
   onChange,
@@ -56,13 +120,19 @@ export const ParamControl: React.FC<ParamControlProps> = ({
               ? param.nodeTitle || '负向提示词'
               : param.label}
           </span>
-          {(showNodeBadge || param.isCustomNode) &&
-            param.controlType !== 'prompt' &&
-            param.controlType !== 'negative-prompt' && (
-              <span className="rounded bg-zinc-200/80 dark:bg-obsidian-800 px-1.5 py-0.5 text-[11px] font-medium text-zinc-700 dark:text-[#C4CAD6] truncate max-w-[140px]">
-                {param.nodeTitle}
+          {param.controlType !== 'prompt' && param.controlType !== 'negative-prompt' && (() => {
+            const meaning = getParamMeaning(param);
+            const badgeText = meaning || (showNodeBadge || param.isCustomNode ? param.nodeTitle : '');
+            if (!badgeText) return null;
+            return (
+              <span
+                title={showNodeBadge || param.isCustomNode ? `${badgeText} · 节点: ${param.nodeTitle}` : badgeText}
+                className="rounded bg-zinc-200/80 dark:bg-obsidian-800 px-1.5 py-0.5 text-[11px] font-medium text-zinc-700 dark:text-[#C4CAD6] truncate max-w-[150px]"
+              >
+                {badgeText}
               </span>
-            )}
+            );
+          })()}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">

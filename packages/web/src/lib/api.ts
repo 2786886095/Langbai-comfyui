@@ -58,6 +58,11 @@ export const api = {
       method: 'POST',
     }),
 
+  stopInstance: (id: string) =>
+    req<{ ok: boolean; message: string }>(`/api/instances/${encodeURIComponent(id)}/stop`, {
+      method: 'POST',
+    }),
+
   createInstance: (instance: Partial<ComfyInstance>) =>
     req<ComfyInstance>('/api/instances', {
       method: 'POST',
