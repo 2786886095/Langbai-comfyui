@@ -17,7 +17,7 @@
     "build:exe": "npm run build && npm run dist:win -w @langbai/desktop",
     "start": "npm run start -w @langbai/server",
     "mcp": "npm run start -w @langbai/mcp-server",
-    "test": "npm test -w @langbai/core && npm test -w @langbai/server",
+    "test": "npm test -w @langbai/core && npm test -w @langbai/server && npm test -w @langbai/web",
     "typecheck": "npm run typecheck -w @langbai/core && npm run typecheck -w @langbai/server && npm run typecheck -w @langbai/mcp-server && npm run typecheck -w @langbai/web && npm run typecheck -w @langbai/desktop"
   },
   "devDependencies": {

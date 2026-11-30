@@ -16,6 +16,8 @@ import {
   Square,
   X,
   ExternalLink,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import type { ColabTelemetry, ComfyInstance, SystemTelemetry } from '@langbai/core';
 import { Sparkline } from './Sparkline';
@@ -36,7 +38,9 @@ interface TelemetryBarProps {
   telemetry: SystemTelemetry | null;
   colabTelemetry: ColabTelemetry | null;
   darkMode: boolean;
+  soundEnabled: boolean;
   onToggleTheme: () => void;
+  onToggleSound: () => void;
   onOpenPalette: () => void;
   onGoInstances: () => void;
 }
@@ -46,7 +50,9 @@ export const TelemetryBar: React.FC<TelemetryBarProps> = ({
   telemetry,
   colabTelemetry,
   darkMode,
+  soundEnabled,
   onToggleTheme,
+  onToggleSound,
   onOpenPalette,
   onGoInstances,
 }) => {
@@ -277,6 +283,15 @@ export const TelemetryBar: React.FC<TelemetryBarProps> = ({
         >
           <Command className="w-3.5 h-3.5" />
           <span className="font-mono">K</span>
+        </button>
+
+        <button
+          onClick={onToggleSound}
+          className="rounded-md border border-zinc-300 dark:border-obsidian-700 bg-zinc-50 dark:bg-obsidian-850 p-1.5 text-zinc-700 dark:text-[#D5D9E4] hover:bg-zinc-100 dark:hover:bg-obsidian-800 transition-colors"
+          title={soundEnabled ? '关闭完成提示音' : '开启完成提示音'}
+          aria-label={soundEnabled ? '关闭完成提示音' : '开启完成提示音'}
+        >
+          {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-zinc-400" />}
         </button>
 
         <button

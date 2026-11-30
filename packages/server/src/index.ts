@@ -766,7 +766,17 @@ app.post('/api/execute', async (req, res) => {
   }
 
   if (lastError) {
-    res.status(502).json({ job: createdJobs[0], jobs: createdJobs, error: lastError });
+    const pausedRemaining = Math.max(0, runs.length - createdJobs.length);
+    const protectedMsg =
+      pausedRemaining > 0
+        ? `${lastError}（批量保护已触发：已暂停剩余 ${pausedRemaining} 条批次，不会自动重发）`
+        : lastError;
+    res.status(502).json({
+      job: createdJobs[0],
+      jobs: createdJobs,
+      pausedRemaining,
+      error: protectedMsg,
+    });
     return;
   }
   res.json({ job: createdJobs[0], jobs: createdJobs, mode: 'live' });

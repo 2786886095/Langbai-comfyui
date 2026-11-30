@@ -2,23 +2,52 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --bg-window: #f3f4f6;
+  --bg-panel: #ffffff;
+  --bg-input: #f8f9fb;
+  --bg-hover: #eef0f4;
+  --border: #d4d8e1;
+  --text-primary: #111827;
+  --text-secondary: #374151;
+  --text-muted: #525b6c;
+  --accent: #2563eb;
+  --accent-soft: rgba(37, 99, 235, 0.14);
+}
+
+.dark {
+  --bg-window: #14161b;
+  --bg-panel: #1c1f26;
+  --bg-input: #242832;
+  --bg-hover: #2d323e;
+  --border: #383e4c;
+  --text-primary: #eceff5;
+  --text-secondary: #c4cad6;
+  --text-muted: #939cad;
+  --accent: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+}
+
 @layer base {
   * {
-    @apply border-zinc-300/80 dark:border-obsidian-700;
+    border-color: var(--border);
   }
   body {
-    @apply bg-[#F3F4F6] text-zinc-900 dark:bg-obsidian-950 dark:text-[#F1F3F7];
+    background-color: var(--bg-window);
+    color: var(--text-primary);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     font-variant-numeric: tabular-nums;
   }
 }
 
 .studio-glass {
-  @apply bg-white dark:bg-obsidian-900;
+  background-color: var(--bg-panel);
 }
 
 .studio-card {
-  @apply rounded-lg border border-zinc-200 dark:border-obsidian-700 bg-white dark:bg-obsidian-900 shadow-sm dark:shadow-none;
+  @apply rounded-lg border;
+  background-color: var(--bg-panel);
+  border-color: var(--border);
 }
 
 .btn-primary {
@@ -26,7 +55,13 @@
 }
 
 .btn-secondary {
-  @apply border border-zinc-300 dark:border-obsidian-700 bg-white dark:bg-obsidian-850 text-zinc-800 dark:text-[#E5E8F0] hover:bg-zinc-100 dark:hover:bg-obsidian-800 transition-colors;
+  @apply border transition-colors;
+  background-color: var(--bg-input);
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+.btn-secondary:hover {
+  background-color: var(--bg-hover);
 }
 
 .app-drag {
@@ -36,7 +71,6 @@
   -webkit-app-region: no-drag;
 }
 
-/* Clear, comfortable scrollbars */
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;
@@ -48,7 +82,6 @@
   @apply rounded-full bg-zinc-300 dark:bg-obsidian-700 hover:bg-zinc-400 dark:hover:bg-[#525A6B];
 }
 
-/* High-visibility precision slider */
 input[type="range"] {
   @apply appearance-none h-1.5 rounded-full bg-zinc-300 dark:bg-obsidian-700 cursor-pointer;
 }

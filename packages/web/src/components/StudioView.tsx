@@ -44,6 +44,7 @@ import { ParamControl } from './ParamControl';
 import { SweepModal } from './SweepModal';
 import { CompareSlider } from './CompareSlider';
 import { SearchableSelect } from './SearchableSelect';
+import { LightboxModal } from './LightboxModal';
 
 interface StudioViewProps {
   workflows: WorkflowRecord[];
@@ -127,6 +128,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [showMetadata, setShowMetadata] = useState(false);
   const [compareMode, setCompareMode] = useState(false);
   const [compareBId, setCompareBId] = useState<string | null>(null);
+  const [lightboxJobId, setLightboxJobId] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
 
   // Resizable right gallery width (persisted!)
@@ -964,7 +966,12 @@ export const StudioView: React.FC<StudioViewProps> = ({
                         <img
                           src={job.outputs[0].url}
                           alt=""
-                          className="w-11 h-11 rounded object-cover border shrink-0"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setLightboxJobId(job.id);
+                          }}
+                          title="点击独立大图预览（不打断后台生成）"
+                          className="w-11 h-11 rounded object-cover border shrink-0 hover:ring-2 hover:ring-blue-500 transition-all"
                         />
                       ) : (
                         <div className="w-11 h-11 rounded border bg-zinc-100 dark:bg-obsidian-850 flex items-center justify-center shrink-0">
@@ -1060,6 +1067,14 @@ export const StudioView: React.FC<StudioViewProps> = ({
         params={allParams}
         onClose={() => setSweepOpen(false)}
         onRunSweep={onRunSweep}
+      />
+
+      <LightboxModal
+        jobs={jobs}
+        activeJobId={lightboxJobId}
+        onSelectJobId={setLightboxJobId}
+        onClose={() => setLightboxJobId(null)}
+        onReuseJob={onReuseJob}
       />
     </div>
   );

@@ -5,18 +5,7 @@ import type { CompiledParam } from '@langbai/core';
 import { api } from '../lib/api';
 import { SearchableSelect } from './SearchableSelect';
 import { MaskEditorModal } from './MaskEditorModal';
-
-const POSITIVE_CHIPS = [
-  { label: '柔光摄影', text: 'soft directional studio daylight, natural shadows' },
-  { label: '中画幅质感', text: 'Hasselblad medium format, crisp micro-texture, 85mm' },
-  { label: '电影色调', text: 'subtle Kodak Portra color grading, cinematic depth of field' },
-  { label: '极简建筑', text: 'minimalist architectural composition, clean geometry' },
-];
-
-const NEGATIVE_CHIPS = [
-  { label: '通用防崩', text: 'lowres, blurry, artifacts, watermark, text, jpeg artifacts' },
-  { label: '人像防畸形', text: 'bad anatomy, extra fingers, deformed hands, mutated' },
-];
+import { PromptCapsules } from './PromptCapsules';
 
 function adjustPromptWeight(
   text: string,
@@ -151,22 +140,14 @@ export const ParamControl: React.FC<ParamControlProps> = ({
       {(param.controlType === 'prompt' || param.controlType === 'negative-prompt') && (
         <div className="space-y-1.5">
           {showChips && (
-            <div className="flex flex-wrap gap-1.5 pb-1">
-              {(param.controlType === 'negative-prompt' ? NEGATIVE_CHIPS : POSITIVE_CHIPS).map((c) => (
-                <button
-                  key={c.label}
-                  type="button"
-                  onClick={() => {
-                    const cur = String(param.value ?? '').trim();
-                    const next = cur ? `${cur}, ${c.text}` : c.text;
-                    onChange(param.id, next);
-                  }}
-                  className="rounded border border-zinc-300 dark:border-obsidian-700 bg-zinc-100 dark:bg-obsidian-850 px-2 py-0.5 text-[11px] text-zinc-700 dark:text-[#D5D9E4] hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-300 transition-colors"
-                >
-                  + {c.label}
-                </button>
-              ))}
-            </div>
+            <PromptCapsules
+              isNegative={param.controlType === 'negative-prompt'}
+              onAppendTag={(tag) => {
+                const cur = String(param.value ?? '').trim();
+                const next = cur ? `${cur}, ${tag}` : tag;
+                onChange(param.id, next);
+              }}
+            />
           )}
           <textarea
             rows={param.controlType === 'prompt' ? 5 : 2}

@@ -20,6 +20,7 @@ import type {
   SystemTelemetry,
 } from '@langbai/core';
 import { api, WorkbenchSnapshot } from './lib/api';
+import { playCompletionChime } from './lib/completion-sound';
 import { TelemetryBar } from './components/TelemetryBar';
 import { StudioView } from './components/StudioView';
 import { WorkflowsView } from './components/WorkflowsView';
@@ -38,6 +39,15 @@ export default function App() {
     const saved = localStorage.getItem('langbai-theme');
     return saved ? saved === 'dark' : true;
   });
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+    const saved = localStorage.getItem('langbai-sound');
+    return saved ? saved === 'on' : true;
+  });
+  const soundEnabledRef = useRef(soundEnabled);
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+    localStorage.setItem('langbai-sound', soundEnabled ? 'on' : 'off');
+  }, [soundEnabled]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
   const [toast, setToast] = useState<string | null>(null);
@@ -130,6 +140,10 @@ export default function App() {
               }
               case 'job:updated': {
                 const job = msg.payload as ExecutionJob;
+                const prevJob = prev.jobs.find((j) => j.id === job.id);
+                if (job.status === 'completed' && prevJob?.status !== 'completed' && soundEnabledRef.current) {
+                  playCompletionChime();
+                }
                 if (job.status === 'completed' || job.status === 'failed' || job.status === 'interrupted') {
                   setLivePreviewUrl(null);
                 }
@@ -302,7 +316,9 @@ export default function App() {
         telemetry={snapshot.telemetry}
         colabTelemetry={snapshot.colabTelemetry}
         darkMode={darkMode}
+        soundEnabled={soundEnabled}
         onToggleTheme={() => setDarkMode((d) => !d)}
+        onToggleSound={() => setSoundEnabled((s) => !s)}
         onOpenPalette={() => setPaletteOpen(true)}
         onGoInstances={() => setNav('instances')}
       />
