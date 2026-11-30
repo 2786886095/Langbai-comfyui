@@ -408,6 +408,61 @@ export const api = {
   getGalleryCache: () => req<{ fileCount: number; totalBytes: number }>('/api/gallery/cache'),
   clearGalleryCache: () => req<{ removedFiles: number }>('/api/gallery/cache', { method: 'DELETE' }),
 
+  searchUnifiedGallery: (params: {
+    source: 'danbooru' | 'safebooru' | 'gelbooru' | 'quicktag' | 'nax' | 'tags-gallery' | 'artist-ranking';
+    q?: string;
+    page?: number;
+    pageSize?: number;
+    collectionId?: string;
+    category?: string;
+    sort?: string;
+    safeOnly?: boolean;
+  }) => {
+    const qs = new URLSearchParams({ source: params.source });
+    if (params.q) qs.set('q', params.q);
+    if (params.page) qs.set('page', String(params.page));
+    if (params.pageSize) qs.set('pageSize', String(params.pageSize));
+    if (params.collectionId) qs.set('collectionId', params.collectionId);
+    if (params.category) qs.set('category', params.category);
+    if (params.sort) qs.set('sort', params.sort);
+    if (params.safeOnly) qs.set('safeOnly', '1');
+    return req<{
+      source: string;
+      page: number;
+      pageSize: number;
+      total: number;
+      hasMore: boolean;
+      collections?: Array<{ id: string; title: string; subtitle?: string; count?: number; model?: string }>;
+      items: Array<{
+        source: string;
+        id: string;
+        kind: 'work' | 'collection' | 'artist';
+        title: string;
+        author: string;
+        previewUrl: string;
+        displayUrl: string;
+        downloadUrl: string;
+        width?: number;
+        height?: number;
+        score?: number;
+        postCount?: number;
+        rating?: string;
+        sourceUrl?: string;
+        prompt?: string;
+        negativePrompt?: string;
+        tags?: {
+          artists: string[];
+          characters: string[];
+          copyrights: string[];
+          general: string[];
+          meta: string[];
+        };
+        collectionId?: string;
+        entryCount?: number;
+      }>;
+    }>(`/api/gallery/unified?${qs.toString()}`);
+  },
+
   // ---- G8: Diagnostics ----
   getDiagnostics: () => req<Record<string, unknown>>('/api/diagnostics'),
 };

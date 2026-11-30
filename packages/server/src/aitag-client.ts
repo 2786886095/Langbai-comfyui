@@ -1,7 +1,43 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import https from 'node:https';
+import http from 'node:http';
 import { createHash } from 'node:crypto';
+
+export function nodeHttpGet(
+  urlStr: string,
+  headers: Record<string, string>,
+  timeoutMs = 25_000,
+  redirects = 4,
+): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(urlStr);
+    const mod = parsed.protocol === 'http:' ? http : https;
+    const req = mod.get(
+      parsed,
+      { headers, timeout: timeoutMs },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        const loc = res.headers.location;
+        if ([301, 302, 303, 307, 308].includes(status) && loc && redirects > 0) {
+          res.resume();
+          const nextUrl = new URL(loc, parsed).toString();
+          nodeHttpGet(nextUrl, headers, timeoutMs, redirects - 1).then(resolve, reject);
+          return;
+        }
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => resolve({ status, headers: res.headers, body: Buffer.concat(chunks) }));
+        res.on('error', reject);
+      },
+    );
+    req.on('timeout', () => {
+      req.destroy(new Error('请求超时'));
+    });
+    req.on('error', reject);
+  });
+}
 
 const API_BASE = 'https://aitag.win';
 const AITAG_API_PAGE_SIZE = 60;
@@ -118,19 +154,13 @@ export class AitagClient {
         url.searchParams.set(k, String(v));
       }
     }
-    const res = await fetch(url.toString(), {
-      headers: {
-        Accept: 'application/json, text/plain, */*',
-        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-        Origin: API_BASE,
-        Referer: `${API_BASE}/`,
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-      },
-      signal: AbortSignal.timeout(25_000),
+    const res = await nodeHttpGet(url.toString(), {
+      Accept: 'application/json',
+      Referer: `${API_BASE}/`,
+      'User-Agent': 'Langbai-NovelAI-Studio/AITag-Data-Client',
     });
-    const text = await res.text();
-    if (!res.ok) {
+    const text = res.body.toString('utf-8');
+    if (res.status < 200 || res.status >= 300) {
       throw new Error(`AITag 请求失败 (HTTP ${res.status})`);
     }
     try {
@@ -243,17 +273,25 @@ export class AitagClient {
       return { buffer: await fsp.readFile(filePath), contentType };
     }
 
-    const res = await fetch(imageUrl, {
-      headers: {
-        Referer: `${API_BASE}/`,
-        'User-Agent': 'Langbai-ComfyUI-Workbench/1.0',
-      },
-      signal: AbortSignal.timeout(25_000),
+    const referer =
+      parsed.hostname.includes('donmai.us')
+        ? 'https://danbooru.donmai.us/'
+        : parsed.hostname.includes('gelbooru.com')
+          ? 'https://gelbooru.com/'
+          : parsed.hostname.includes('zele.st')
+            ? 'https://nax.moe/'
+            : parsed.hostname.includes('tags.gallery')
+              ? 'https://tags.gallery/'
+              : `${API_BASE}/`;
+    const res = await nodeHttpGet(imageUrl, {
+      Referer: referer,
+      'User-Agent': 'Langbai-NovelAI-Studio/Online-Gallery-Client',
     });
-    if (!res.ok) throw new Error(`图片加载失败 HTTP ${res.status}`);
-    const buf = Buffer.from(await res.arrayBuffer());
+    if (res.status < 200 || res.status >= 300) throw new Error(`图片加载失败 HTTP ${res.status}`);
+    const buf = res.body;
     await fsp.writeFile(filePath, buf).catch(() => {});
-    return { buffer: buf, contentType: res.headers.get('content-type') || contentType };
+    const headerCt = typeof res.headers['content-type'] === 'string' ? res.headers['content-type'] : contentType;
+    return { buffer: buf, contentType: headerCt };
   }
 
   getCacheStats(): { fileCount: number; totalBytes: number } {

@@ -34,6 +34,7 @@ import { colabManager } from './colab-manager.js';
 import { localModelDownloader } from './model-downloader.js';
 import { TagPackManager, type TagPackLanguage } from './tag-pack-manager.js';
 import { AitagClient } from './aitag-client.js';
+import { MultiGalleryClient, type UnifiedGallerySource } from './online-gallery.js';
 import { PromptCodexManager } from './prompt-codex.js';
 import { LibraryStore } from './library-store.js';
 import { translatePrompt, type TranslateRequest } from './translator.js';
@@ -42,6 +43,7 @@ import os from 'node:os';
 const DATA_DIR = process.env.LANGBAI_DATA_DIR || path.resolve(process.cwd(), '.workbench-data');
 const tagPackManager = new TagPackManager(DATA_DIR);
 const aitagClient = new AitagClient(DATA_DIR);
+const multiGallery = new MultiGalleryClient();
 const promptCodex = new PromptCodexManager(DATA_DIR);
 const libraryStore = new LibraryStore(DATA_DIR);
 
@@ -1251,6 +1253,26 @@ app.get('/api/gallery/search', async (req, res) => {
 app.get('/api/gallery/work/:id', async (req, res) => {
   try {
     res.json(await aitagClient.getWork(Number(req.params.id)));
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+// Unified multi-source gallery (Danbooru, Safebooru, Gelbooru, QuickTagCloud, NAX, TAGs·V4.5, Artist Ranking)
+app.get('/api/gallery/unified', async (req, res) => {
+  const source = String(req.query.source || 'danbooru') as Exclude<UnifiedGallerySource, 'aitag'>;
+  try {
+    const result = await multiGallery.search({
+      source,
+      query: String(req.query.q || ''),
+      page: Number(req.query.page || 1),
+      pageSize: Number(req.query.pageSize || 24),
+      collectionId: String(req.query.collectionId || ''),
+      category: String(req.query.category || ''),
+      sort: String(req.query.sort || ''),
+      safeOnly: req.query.safeOnly === '1' || req.query.safeOnly === 'true',
+    });
+    res.json(result);
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
   }
