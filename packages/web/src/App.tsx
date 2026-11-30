@@ -88,6 +88,12 @@ export default function App() {
   const [tagPackDownloadTask, setTagPackDownloadTask] = useState<TrackedTask | null>(null);
   const [closeModalOpen, setCloseModalOpen] = useState(false);
   const [rememberCloseChoice, setRememberCloseChoice] = useState(false);
+  const [splashMinElapsed, setSplashMinElapsed] = useState(false);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setSplashMinElapsed(true), 1600);
+    return () => window.clearTimeout(t);
+  }, []);
 
   // Sync saved closeAction to Electron main process & subscribe to unified in-app close dialog
   useEffect(() => {
@@ -453,57 +459,60 @@ export default function App() {
     }
   };
 
-  if (!snapshot) {
+  if (!snapshot || !splashMinElapsed) {
     return (
-      <div className="h-screen w-screen overflow-hidden flex items-center justify-center bg-canvas p-6 sm:p-10 select-none">
+      <div className="h-screen w-screen overflow-hidden bg-panel select-none grid grid-cols-12">
         <motion.div
-          initial={{ opacity: 0, scale: 0.97, y: 10 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          transition={{ type: 'spring', stiffness: 320, damping: 28 }}
-          className="w-full max-w-[1040px] h-[min(580px,82vh)] rounded-3xl bg-panel border border-border-subtle shadow-2xl overflow-hidden grid grid-cols-12"
+          initial={{ opacity: 0, x: -12 }}
+          animate={{ opacity: 1, x: 0 }}
+          transition={{ duration: 0.45, ease: 'easeOut' }}
+          className="col-span-5 lg:col-span-5 px-12 sm:px-16 py-14 flex flex-col justify-between relative z-10"
         >
-          <div className="col-span-6 p-10 sm:p-12 flex flex-col justify-between relative z-10">
-            <div className="space-y-5">
-              <div className="flex items-center gap-4">
-                <img
-                  src="/icon.png"
-                  alt="Langbai ComfyUI"
-                  className="w-16 h-16 rounded-2xl object-cover shadow-lg ring-1 ring-accent/30"
-                />
-                <div>
-                  <div className="text-2xl font-bold text-ink-primary tracking-tight">Langbai ComfyUI</div>
-                  <div className="text-sm text-accent font-medium mt-0.5">Workbench · Desktop</div>
-                </div>
-              </div>
-              <p className="text-sm text-ink-muted leading-relaxed pt-2">
-                零连线 ComfyUI 创作工作台 · 支持 Anima / Moss / Krea 2、51 万多语言词库、8 大在线画廊与 22 项全权限 MCP 协同
-              </p>
-            </div>
-
-            <div className="space-y-3">
-              <div className="h-2 w-full rounded-full bg-surface-subtle overflow-hidden">
-                <motion.div
-                  initial={{ x: '-100%' }}
-                  animate={{ x: '100%' }}
-                  transition={{ repeat: Infinity, duration: 1.35, ease: 'easeInOut' }}
-                  className="h-full w-1/2 rounded-full bg-gradient-to-r from-sky-400 via-blue-500 to-indigo-500"
-                />
-              </div>
-              <div className="text-xs font-mono text-ink-muted flex items-center justify-between">
-                <span>正在唤醒工作台与本地算力引擎...</span>
-                <span className="text-accent font-semibold">v1.0</span>
+          <div className="space-y-6 my-auto">
+            <div className="flex items-center gap-4">
+              <img
+                src="/icon.png"
+                alt="Langbai ComfyUI"
+                className="w-16 h-16 rounded-2xl object-cover shadow-lg ring-1 ring-accent/30 shrink-0"
+              />
+              <div>
+                <div className="text-3xl font-bold text-ink-primary tracking-tight">Langbai ComfyUI</div>
+                <div className="text-sm text-accent font-medium mt-1">Workbench · Desktop</div>
               </div>
             </div>
+            <p className="text-sm text-ink-muted leading-relaxed max-w-md">
+              零连线 ComfyUI 创作工作台 · 支持 Anima / Moss / Krea 2、51 万多语言词库、8 大在线画廊与 22 项全权限 MCP 协同
+            </p>
           </div>
 
-          <div className="col-span-6 relative overflow-hidden bg-gradient-to-br from-blue-500/10 to-indigo-500/10">
-            <img
-              src="/splash-furina.webp"
-              alt="Furina Splash"
-              className="w-full h-full object-cover object-top"
-            />
-            <div className="pointer-events-none absolute inset-y-0 left-0 w-24 bg-gradient-to-r from-[rgb(var(--c-panel))] to-transparent" />
+          <div className="space-y-3 max-w-md">
+            <div className="h-2 w-full rounded-full bg-surface-subtle overflow-hidden">
+              <motion.div
+                initial={{ x: '-100%' }}
+                animate={{ x: '100%' }}
+                transition={{ repeat: Infinity, duration: 1.35, ease: 'easeInOut' }}
+                className="h-full w-1/2 rounded-full bg-gradient-to-r from-sky-400 via-blue-500 to-indigo-500"
+              />
+            </div>
+            <div className="text-xs font-mono text-ink-muted flex items-center justify-between">
+              <span>{snapshot ? '工作台已就绪，正在进入...' : '正在唤醒工作台与本地算力引擎...'}</span>
+              <span className="text-accent font-semibold">v1.0</span>
+            </div>
           </div>
+        </motion.div>
+
+        <motion.div
+          initial={{ opacity: 0.85, scale: 1.03 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ duration: 0.8, ease: 'easeOut' }}
+          className="col-span-7 lg:col-span-7 relative overflow-hidden bg-gradient-to-br from-blue-500/10 to-indigo-500/10"
+        >
+          <img
+            src="/splash-furina.webp"
+            alt="Furina Splash"
+            className="w-full h-full object-cover object-top"
+          />
+          <div className="pointer-events-none absolute inset-y-0 left-0 w-36 bg-gradient-to-r from-[rgb(var(--c-panel))] via-[rgb(var(--c-panel))/60] to-transparent" />
         </motion.div>
       </div>
     );
