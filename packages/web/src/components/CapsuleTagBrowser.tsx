@@ -363,9 +363,36 @@ export const CapsuleTagBrowser: React.FC<Props> = ({ open, onClose, onInsertTag,
                       >
                         上一页
                       </button>
-                      <span className="font-mono">
-                        {fullPage} / {totalPages}
-                      </span>
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const form = e.currentTarget;
+                          const inp = form.elements.namedItem('jumpPage') as HTMLInputElement | null;
+                          const n = Math.floor(Number(inp?.value));
+                          if (Number.isFinite(n) && n >= 1) {
+                            setFullPage(Math.min(totalPages, Math.max(1, n)));
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 font-mono"
+                      >
+                        <input
+                          name="jumpPage"
+                          key={fullPage}
+                          type="number"
+                          min={1}
+                          max={totalPages}
+                          defaultValue={fullPage}
+                          aria-label="输入页码"
+                          className="w-16 px-2 py-1 rounded bg-surface-subtle border border-border-subtle text-center text-xs text-ink-primary focus:outline-none focus:border-accent"
+                        />
+                        <span>/ {totalPages}</span>
+                        <button
+                          type="submit"
+                          className="px-2 py-1 rounded bg-accent/15 hover:bg-accent/25 text-accent text-xs font-medium"
+                        >
+                          跳转
+                        </button>
+                      </form>
                       <button
                         type="button"
                         disabled={fullPage >= totalPages}

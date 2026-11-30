@@ -143,6 +143,7 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
   const [collectionId, setCollectionId] = useState('');
   const [tagsCategory, setTagsCategory] = useState('artist');
   const [page, setPage] = useState(1);
+  const [pageInput, setPageInput] = useState('1');
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -229,8 +230,22 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
   };
 
   useEffect(() => {
+    setPageInput(String(page));
     void fetchCurrent(source, page, query, collectionId);
   }, [source, page, aitagSort, booruSort, timeRange, safeOnly, collectionId, tagsCategory]);
+
+  const jumpToPage = () => {
+    const parsed = Math.floor(Number(pageInput));
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      setPageInput(String(page));
+      return;
+    }
+    const perPage = source === 'aitag' || source === 'artist-ranking' ? 12 : 24;
+    const maxKnown = total > 0 ? Math.max(1, Math.ceil(total / perPage)) : 500;
+    const capped = Math.min(Math.max(1, parsed), Math.min(500, maxKnown > 1 ? maxKnown : 500));
+    setPageInput(String(capped));
+    if (capped !== page) setPage(capped);
+  };
 
   const switchSource = (next: GallerySourceId) => {
     setSource(next);
@@ -673,16 +688,42 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
             type="button"
             disabled={page <= 1 || loading}
             onClick={() => setPage((p) => Math.max(1, p - 1))}
-            className="px-3 py-1 rounded-lg bg-surface-subtle border border-border-subtle disabled:opacity-40"
+            className="px-3 py-1 rounded-lg bg-surface-subtle hover:bg-surface-hover border border-border-subtle disabled:opacity-40 transition-colors"
           >
             上一页
           </button>
-          <span className="font-mono">第 {page} 页</span>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              jumpToPage();
+            }}
+            className="inline-flex items-center gap-1.5"
+          >
+            <span>第</span>
+            <input
+              type="number"
+              min={1}
+              max={500}
+              value={pageInput}
+              onChange={(e) => setPageInput(e.target.value)}
+              onBlur={jumpToPage}
+              aria-label="输入页码"
+              className="w-16 px-2 py-1 rounded-lg bg-surface-subtle border border-border-subtle text-center font-mono text-xs text-ink-primary focus:outline-none focus:border-accent"
+            />
+            <span>页</span>
+            <button
+              type="submit"
+              disabled={loading}
+              className="px-2.5 py-1 rounded-lg bg-accent/15 hover:bg-accent/25 text-accent font-medium disabled:opacity-40 transition-colors"
+            >
+              跳转
+            </button>
+          </form>
           <button
             type="button"
             disabled={!hasMore || loading}
             onClick={() => setPage((p) => p + 1)}
-            className="px-3 py-1 rounded-lg bg-surface-subtle border border-border-subtle disabled:opacity-40"
+            className="px-3 py-1 rounded-lg bg-surface-subtle hover:bg-surface-hover border border-border-subtle disabled:opacity-40 transition-colors"
           >
             下一页
           </button>
