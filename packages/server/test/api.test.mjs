@@ -58,7 +58,7 @@ test('PATCH /api/workflows/active/params updates semantic aliases and custom nod
       overrides: {
         prompt: 'test studio camera lighting',
         steps: 30,
-        '40.detail_amount': 0.5,
+        '31.cfg': 5.0,
       },
     }),
   });
@@ -66,7 +66,7 @@ test('PATCH /api/workflows/active/params updates semantic aliases and custom nod
   const data = await res.json();
   assert.equal(data.workflow.prompt['6'].inputs.text, 'test studio camera lighting');
   assert.equal(data.workflow.prompt['31'].inputs.steps, 30);
-  assert.equal(data.workflow.prompt['40'].inputs.detail_amount, 0.5);
+  assert.equal(data.workflow.prompt['31'].inputs.cfg, 5.0);
 });
 
 test('POST /api/workflows/import compiles custom workflow and duplicate/delete work cleanly', async () => {

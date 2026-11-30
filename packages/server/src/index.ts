@@ -568,18 +568,33 @@ app.post('/api/workflows/:id/duplicate', (req, res) => {
 // ---- Local & Remote Models Inventory ----
 app.get('/api/models', (_req, res) => {
   const categories = [
-    { id: 'checkpoints', label: '大模型 (Checkpoints)', objectInfoNode: 'CheckpointLoaderSimple', inputKey: 'ckpt_name' },
-    { id: 'diffusion_models', label: 'UNET / Flux / Wan', objectInfoNode: 'UNETLoader', inputKey: 'unet_name' },
-    { id: 'loras', label: 'LoRA 权重', objectInfoNode: 'LoraLoader', inputKey: 'lora_name' },
-    { id: 'vae', label: 'VAE 解码器', objectInfoNode: 'VAELoader', inputKey: 'vae_name' },
-    { id: 'controlnet', label: 'ControlNet', objectInfoNode: 'ControlNetLoader', inputKey: 'control_net_name' },
-    { id: 'upscale_models', label: '放大模型 (Upscalers)', objectInfoNode: 'UpscaleModelLoader', inputKey: 'model_name' },
+    { id: 'checkpoints', aliases: ['checkpoints'], label: '大模型 (Checkpoints)', objectInfoNode: 'CheckpointLoaderSimple', inputKey: 'ckpt_name' },
+    { id: 'diffusion_models', aliases: ['diffusion_models', 'unet'], label: 'UNET / Anima / Moss / Flux', objectInfoNode: 'UNETLoader', inputKey: 'unet_name' },
+    { id: 'text_encoders', aliases: ['text_encoders', 'clip'], label: '文本编码器 (Qwen / CLIP / T5)', objectInfoNode: 'CLIPLoader', inputKey: 'clip_name' },
+    { id: 'loras', aliases: ['loras'], label: 'LoRA 权重', objectInfoNode: 'LoraLoader', inputKey: 'lora_name' },
+    { id: 'vae', aliases: ['vae'], label: 'VAE 解码器', objectInfoNode: 'VAELoader', inputKey: 'vae_name' },
+    { id: 'controlnet', aliases: ['controlnet'], label: 'ControlNet', objectInfoNode: 'ControlNetLoader', inputKey: 'control_net_name' },
+    { id: 'upscale_models', aliases: ['upscale_models'], label: '放大模型 (Upscalers)', objectInfoNode: 'UpscaleModelLoader', inputKey: 'model_name' },
   ];
 
   const active = store.getActiveInstance();
   const managed = store.getState().instances.find((i) => i.type === 'local-managed');
   const modelsRoot = managed?.localPath ? path.join(managed.localPath, 'models') : '';
+  const extraPaths = (store.getState().kernelSettings?.extraModelPaths ?? []).filter((p) => p.enabled && p.basePath);
+  const scanRoots: string[] = [];
+  if (modelsRoot) scanRoots.push(modelsRoot);
+  for (const ep of extraPaths) {
+    const bp = ep.basePath.trim();
+    if (!bp) continue;
+    const nestedModels = path.join(bp, 'models');
+    if (fs.existsSync(nestedModels) && fs.statSync(nestedModels).isDirectory()) {
+      scanRoots.push(nestedModels);
+    } else {
+      scanRoots.push(bp);
+    }
+  }
   const info = store.getObjectInfo(active.id);
+  const MODEL_EXT = /\.(safetensors|ckpt|pt|pth|bin|gguf|onnx)$/i;
 
   const items: Array<{
     name: string;
@@ -590,32 +605,39 @@ app.get('/api/models', (_req, res) => {
     path?: string;
   }> = [];
 
-  for (const cat of categories) {
-    const seen = new Set<string>();
-
-    // 1. Scan local disk if exists
-    if (modelsRoot) {
-      const dir = path.join(modelsRoot, cat.id);
-      if (fs.existsSync(dir)) {
-        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-          if (entry.isFile() && /\.(safetensors|ckpt|pt|pth|bin|gguf|onnx)$/i.test(entry.name)) {
-            const full = path.join(dir, entry.name);
-            const stat = fs.statSync(full);
-            seen.add(entry.name);
-            items.push({
-              name: entry.name,
-              category: cat.id,
-              categoryLabel: cat.label,
-              source: 'local-disk',
-              sizeMb: Math.round(stat.size / (1024 * 1024)),
-              path: full,
-            });
-          }
+  const scanDirFiles = (dir: string, catId: string, catLabel: string, seen: Set<string>, depth = 0) => {
+    if (!fs.existsSync(dir) || depth > 2) return;
+    try {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory() && depth < 2) {
+          scanDirFiles(full, catId, catLabel, seen, depth + 1);
+        } else if (entry.isFile() && MODEL_EXT.test(entry.name)) {
+          if (seen.has(entry.name)) continue;
+          seen.add(entry.name);
+          const stat = fs.statSync(full);
+          items.push({
+            name: entry.name,
+            category: catId,
+            categoryLabel: catLabel,
+            source: 'local-disk',
+            sizeMb: Math.round(stat.size / (1024 * 1024)),
+            path: full,
+          });
         }
       }
+    } catch {
+      // ignore unreadable directories
     }
+  };
 
-    // 2. Merge live ComfyUI /object_info model lists
+  for (const cat of categories) {
+    const seen = new Set<string>();
+    for (const rootDir of scanRoots) {
+      for (const alias of cat.aliases) {
+        scanDirFiles(path.join(rootDir, alias), cat.id, cat.label, seen);
+      }
+    }
     const spec = info?.[cat.objectInfoNode]?.input?.required?.[cat.inputKey];
     if (spec && Array.isArray(spec[0])) {
       for (const name of spec[0].map(String)) {
@@ -632,8 +654,34 @@ app.get('/api/models', (_req, res) => {
     }
   }
 
+  // Also scan flat model files directly inside a user-selected folder
+  const flatSeen = new Set(items.map((i) => i.name));
+  for (const rootDir of scanRoots) {
+    if (!fs.existsSync(rootDir)) continue;
+    try {
+      for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+        if (entry.isFile() && MODEL_EXT.test(entry.name) && !flatSeen.has(entry.name)) {
+          flatSeen.add(entry.name);
+          const full = path.join(rootDir, entry.name);
+          const stat = fs.statSync(full);
+          items.push({
+            name: entry.name,
+            category: 'diffusion_models',
+            categoryLabel: 'UNET / Anima / Moss / Flux',
+            source: 'local-disk',
+            sizeMb: Math.round(stat.size / (1024 * 1024)),
+            path: full,
+          });
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   res.json({
     modelsRoot,
+    scanDirs: store.getState().kernelSettings?.extraModelPaths ?? [],
     total: items.length,
     categories: categories.map((c) => ({ id: c.id, label: c.label })),
     models: items,
@@ -667,6 +715,45 @@ app.post('/api/models/download', async (req, res) => {
     store.getKernelSettings()
   );
   res.json(task);
+});
+
+app.delete('/api/models/download/:id', (req, res) => {
+  const ok = localModelDownloader.cancelDownload(req.params.id);
+  res.json({ ok, downloads: localModelDownloader.list() });
+});
+
+app.post('/api/models/directories', (req, res) => {
+  const { basePath, name } = (req.body || {}) as { basePath?: string; name?: string };
+  const clean = basePath?.trim();
+  if (!clean) {
+    res.status(400).json({ error: '目录路径不能为空' });
+    return;
+  }
+  if (!fs.existsSync(clean)) {
+    res.status(400).json({ error: `目录不存在：${clean}` });
+    return;
+  }
+  const cur = store.getState().kernelSettings.extraModelPaths ?? [];
+  if (!cur.some((p) => p.basePath.toLowerCase() === clean.toLowerCase())) {
+    const next = [
+      ...cur,
+      {
+        id: `dir-${crypto.randomUUID().slice(0, 8)}`,
+        name: name?.trim() || path.basename(clean) || clean,
+        basePath: clean,
+        enabled: true,
+      },
+    ];
+    store.updateKernelSettings({ extraModelPaths: next });
+  }
+  res.json({ scanDirs: store.getState().kernelSettings.extraModelPaths });
+});
+
+app.delete('/api/models/directories/:id', (req, res) => {
+  const cur = store.getState().kernelSettings.extraModelPaths ?? [];
+  const next = cur.filter((p) => p.id !== req.params.id);
+  store.updateKernelSettings({ extraModelPaths: next });
+  res.json({ scanDirs: next });
 });
 
 // ---- Nodes / Plugins Introspection (/object_info) ----

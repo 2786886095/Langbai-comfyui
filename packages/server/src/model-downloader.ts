@@ -9,6 +9,7 @@ type DownloadListener = (tasks: ColabDownloadTask[]) => void;
 class LocalModelDownloader {
   private tasks: ColabDownloadTask[] = [];
   private listeners = new Set<DownloadListener>();
+  private controllers = new Map<string, AbortController>();
 
   subscribe(fn: DownloadListener): () => void {
     this.listeners.add(fn);
@@ -22,6 +23,24 @@ class LocalModelDownloader {
 
   list(): ColabDownloadTask[] {
     return this.tasks;
+  }
+
+  cancelDownload(id: string): boolean {
+    const task = this.tasks.find((t) => t.id === id);
+    if (!task) return false;
+    const ctrl = this.controllers.get(id);
+    if (ctrl) {
+      ctrl.abort(new Error('用户已取消下载'));
+      this.controllers.delete(id);
+    }
+    if (task.status === 'downloading' || task.status === 'queued') {
+      task.status = 'failed';
+      task.error = '已取消下载';
+      task.speedMbps = 0;
+      task.etaSeconds = 0;
+      this.emit();
+    }
+    return true;
   }
 
   private rewriteUrlForMirror(url: string, settings?: KernelSettings): string {
@@ -70,6 +89,8 @@ class LocalModelDownloader {
     fs.mkdirSync(destDir, { recursive: true });
     const destPath = path.join(destDir, task.filename);
     const tempPath = `${destPath}.part`;
+    const controller = new AbortController();
+    this.controllers.set(task.id, controller);
 
     try {
       task.status = 'downloading';
@@ -77,6 +98,7 @@ class LocalModelDownloader {
 
       const res = await fetch(task.url, {
         headers: { 'User-Agent': 'Langbai-ComfyUI-Workbench/1.0' },
+        signal: controller.signal,
       });
       if (!res.ok || !res.body) {
         throw new Error(`HTTP ${res.status} ${res.statusText}`);
@@ -92,6 +114,12 @@ class LocalModelDownloader {
       let lastEmit = 0;
 
       await new Promise<void>((resolve, reject) => {
+        const onAbort = () => {
+          reader.destroy(new Error('用户已取消下载'));
+          writer.destroy();
+          reject(new Error('已取消下载'));
+        };
+        controller.signal.addEventListener('abort', onAbort, { once: true });
         reader.on('data', (chunk: Buffer) => {
           downloaded += chunk.length;
           const now = Date.now();
@@ -110,10 +138,14 @@ class LocalModelDownloader {
         });
         reader.on('error', reject);
         writer.on('error', reject);
-        writer.on('finish', resolve);
+        writer.on('finish', () => {
+          controller.signal.removeEventListener('abort', onAbort);
+          resolve();
+        });
         reader.pipe(writer);
       });
 
+      this.controllers.delete(task.id);
       fs.renameSync(tempPath, destPath);
       task.downloadedBytes = downloaded;
       task.totalBytes = task.totalBytes || downloaded;
@@ -123,13 +155,14 @@ class LocalModelDownloader {
       task.status = 'completed';
       this.emit();
     } catch (err) {
+      this.controllers.delete(task.id);
       try {
         if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
       } catch {
         // ignore cleanup error
       }
       task.status = 'failed';
-      task.error = err instanceof Error ? err.message : String(err);
+      task.error = controller.signal.aborted ? '已取消下载' : err instanceof Error ? err.message : String(err);
       task.speedMbps = 0;
       task.etaSeconds = 0;
       this.emit();

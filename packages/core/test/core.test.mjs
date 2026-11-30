@@ -26,7 +26,7 @@ test('compileWorkflowToSchema classifies core and custom nodes into 5 semantic g
 });
 
 test('applyParamOverrides supports both nodeId.inputKey and semantic aliases', () => {
-  const wf = PRESET_WORKFLOWS[0];
+  const wf = PRESET_WORKFLOWS.find((w) => w.id === 'wf-flux-studio') ?? PRESET_WORKFLOWS[0];
   const schema = compileWorkflowToSchema(wf);
 
   const next = applyParamOverrides(
@@ -67,7 +67,7 @@ test('normalizeWorkflowJson converts ComfyUI UI graph format into API prompt', (
 });
 
 test('detectMissingNodes flags unknown custom node classes against /object_info', () => {
-  const wf = PRESET_WORKFLOWS[0];
+  const wf = PRESET_WORKFLOWS.find((w) => w.id === 'wf-flux-studio') ?? PRESET_WORKFLOWS[0];
   const fakeObjectInfo = {
     UNETLoader: { name: 'UNETLoader', input: {} },
     DualCLIPLoader: { name: 'DualCLIPLoader', input: {} },

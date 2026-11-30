@@ -192,6 +192,7 @@ export const api = {
   getModels: () =>
     req<{
       modelsRoot: string;
+      scanDirs?: Array<{ id: string; name: string; basePath: string; enabled: boolean }>;
       total: number;
       categories: Array<{ id: string; label: string }>;
       models: Array<{
@@ -220,6 +221,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ url, targetDir, filename }),
     }),
+
+  cancelLocalModelDownload: (id: string) =>
+    req(`/api/models/download/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  addModelScanDir: (basePath: string, name?: string) =>
+    req('/api/models/directories', { method: 'POST', body: JSON.stringify({ basePath, name }) }),
+
+  removeModelScanDir: (id: string) =>
+    req(`/api/models/directories/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   searchNodes: (search = '', refresh = false) =>
     req<{

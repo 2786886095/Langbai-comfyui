@@ -100,11 +100,19 @@ class WorkbenchStore {
             const remoteDefault = DEFAULT_INSTANCES.find((i) => i.type === 'remote');
             if (remoteDefault) instances.push({ ...remoteDefault });
           }
+          const workflows = [...parsed.workflows];
+          const primaryIds = ['wf-anima-studio', 'wf-moss-studio', 'wf-krea2-studio'];
+          const missingPrimary = PRESET_WORKFLOWS.filter(
+            (p) => primaryIds.includes(p.id) && !workflows.some((w) => w.id === p.id),
+          );
+          if (missingPrimary.length > 0) {
+            workflows.unshift(...JSON.parse(JSON.stringify(missingPrimary)));
+          }
           return {
             instances,
             activeInstanceId: parsed.activeInstanceId || instances[0].id,
-            workflows: parsed.workflows,
-            activeWorkflowId: parsed.activeWorkflowId || parsed.workflows[0].id,
+            workflows,
+            activeWorkflowId: parsed.activeWorkflowId || workflows[0].id,
             jobs: parsed.jobs ?? [],
             mcpEvents: parsed.mcpEvents ?? [],
             kernelSettings: { ...DEFAULT_KERNEL_SETTINGS, ...(parsed.kernelSettings ?? {}) },

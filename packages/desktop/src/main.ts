@@ -106,6 +106,14 @@ ipcMain.on('window:toggle-maximize', () => {
   else mainWindow.maximize();
 });
 ipcMain.on('window:close', () => mainWindow?.close());
+ipcMain.handle('dialog:select-directory', async () => {
+  const result = await dialog.showOpenDialog({
+    properties: ['openDirectory'],
+    title: '选择 ComfyUI 根目录或模型文件夹',
+  });
+  if (result.canceled || !result.filePaths.length) return null;
+  return result.filePaths[0];
+});
 
 app.whenReady().then(async () => {
   const { port, ok, stderr } = await startEmbeddedServer();

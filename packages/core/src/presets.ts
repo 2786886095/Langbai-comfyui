@@ -2,6 +2,309 @@ import { WorkflowRecord } from './types.js';
 
 export const PRESET_WORKFLOWS: WorkflowRecord[] = [
   {
+    id: 'wf-anima-studio',
+    name: 'Anima (Qwen 2B · Cosmos) — 二次元高精度插画',
+    description: 'Anima 主力二次元文生图工作流：Qwen 2B 文本编码 + Cosmos VAE，高细节人物与精准标签响应。',
+    tags: ['Anima', 'Anime', 'Qwen', '主力'],
+    createdAt: Date.now() - 86400000 * 5,
+    updatedAt: Date.now() - 1000,
+    sourceFormat: 'api',
+    pinnedParamIds: [
+      '6.text',
+      '7.text',
+      '12.unet_name',
+      '27.width',
+      '27.height',
+      '31.steps',
+      '31.cfg',
+      '31.seed',
+    ],
+    prompt: {
+      '12': {
+        class_type: 'UNETLoader',
+        inputs: {
+          unet_name: 'anima-preview.safetensors',
+          weight_dtype: 'default',
+        },
+        _meta: { title: 'Anima 主模型 (UNET)' },
+      },
+      '11': {
+        class_type: 'CLIPLoader',
+        inputs: {
+          clip_name: 'qwen_3_06b_base.safetensors',
+          type: 'qwen_image',
+        },
+        _meta: { title: 'Qwen 文本编码器' },
+      },
+      '10': {
+        class_type: 'VAELoader',
+        inputs: {
+          vae_name: 'qwen_image_vae.safetensors',
+        },
+        _meta: { title: 'Cosmos VAE 解码器' },
+      },
+      '6': {
+        class_type: 'CLIPTextEncode',
+        inputs: {
+          text: 'masterpiece, best quality, 1girl, solo, silver hair, blue eyes, white dress, sunlit conservatory, floating petals, delicate lineart, soft backlighting',
+          clip: ['11', 0],
+        },
+        _meta: { title: '正向提示词 (Positive)' },
+      },
+      '7': {
+        class_type: 'CLIPTextEncode',
+        inputs: {
+          text: 'worst quality, low quality, bad anatomy, bad hands, blurry, watermark, text, extra fingers',
+          clip: ['11', 0],
+        },
+        _meta: { title: '负向提示词 (Negative)' },
+      },
+      '27': {
+        class_type: 'EmptySD3LatentImage',
+        inputs: {
+          width: 896,
+          height: 1152,
+          batch_size: 1,
+        },
+        _meta: { title: '画布尺寸' },
+      },
+      '31': {
+        class_type: 'KSampler',
+        inputs: {
+          seed: 7812349012,
+          steps: 28,
+          cfg: 4.0,
+          sampler_name: 'er_sde',
+          scheduler: 'simple',
+          denoise: 1.0,
+          model: ['12', 0],
+          positive: ['6', 0],
+          negative: ['7', 0],
+          latent_image: ['27', 0],
+        },
+        _meta: { title: '核心采样器' },
+      },
+      '8': {
+        class_type: 'VAEDecode',
+        inputs: {
+          samples: ['31', 0],
+          vae: ['10', 0],
+        },
+        _meta: { title: 'VAE 解码' },
+      },
+      '9': {
+        class_type: 'SaveImage',
+        inputs: {
+          filename_prefix: 'Anima_Studio',
+          images: ['8', 0],
+        },
+        _meta: { title: '保存成品' },
+      },
+    },
+  },
+  {
+    id: 'wf-moss-studio',
+    name: 'Moss — 高质感二次元与概念艺术',
+    description: 'Moss 主力创作工作流：色彩通透、光影层次强，适合角色立绘与电影感插画。',
+    tags: ['Moss', 'Anime', 'Concept', '主力'],
+    createdAt: Date.now() - 86400000 * 4,
+    updatedAt: Date.now() - 2000,
+    sourceFormat: 'api',
+    pinnedParamIds: [
+      '6.text',
+      '7.text',
+      '12.unet_name',
+      '27.width',
+      '27.height',
+      '31.steps',
+      '31.cfg',
+      '31.seed',
+    ],
+    prompt: {
+      '12': {
+        class_type: 'UNETLoader',
+        inputs: {
+          unet_name: 'moss-v1.safetensors',
+          weight_dtype: 'default',
+        },
+        _meta: { title: 'Moss 主模型 (UNET)' },
+      },
+      '11': {
+        class_type: 'CLIPLoader',
+        inputs: {
+          clip_name: 'qwen_3_06b_base.safetensors',
+          type: 'qwen_image',
+        },
+        _meta: { title: '文本编码器 (CLIP)' },
+      },
+      '10': {
+        class_type: 'VAELoader',
+        inputs: {
+          vae_name: 'ae.safetensors',
+        },
+        _meta: { title: 'VAE 解码器' },
+      },
+      '6': {
+        class_type: 'CLIPTextEncode',
+        inputs: {
+          text: 'masterpiece, best quality, painterly concept art, 1girl standing on a misty cliff overlooking ancient ruins at twilight, dramatic volumetric clouds, rich atmosphere',
+          clip: ['11', 0],
+        },
+        _meta: { title: '正向提示词 (Positive)' },
+      },
+      '7': {
+        class_type: 'CLIPTextEncode',
+        inputs: {
+          text: 'lowres, bad anatomy, bad hands, worst quality, low quality, blurry, watermark, signature',
+          clip: ['11', 0],
+        },
+        _meta: { title: '负向提示词 (Negative)' },
+      },
+      '27': {
+        class_type: 'EmptySD3LatentImage',
+        inputs: {
+          width: 1024,
+          height: 1024,
+          batch_size: 1,
+        },
+        _meta: { title: '画布尺寸' },
+      },
+      '31': {
+        class_type: 'KSampler',
+        inputs: {
+          seed: 5521098341,
+          steps: 26,
+          cfg: 4.5,
+          sampler_name: 'euler',
+          scheduler: 'simple',
+          denoise: 1.0,
+          model: ['12', 0],
+          positive: ['6', 0],
+          negative: ['7', 0],
+          latent_image: ['27', 0],
+        },
+        _meta: { title: '核心采样器' },
+      },
+      '8': {
+        class_type: 'VAEDecode',
+        inputs: {
+          samples: ['31', 0],
+          vae: ['10', 0],
+        },
+        _meta: { title: 'VAE 解码' },
+      },
+      '9': {
+        class_type: 'SaveImage',
+        inputs: {
+          filename_prefix: 'Moss_Studio',
+          images: ['8', 0],
+        },
+        _meta: { title: '保存成品' },
+      },
+    },
+  },
+  {
+    id: 'wf-krea2-studio',
+    name: 'Krea 2 (FLUX.1 Krea Dev) — 超真实写实人像与光影',
+    description: 'FLUX.1 Krea Dev 主力写实工作流：告别 AI 塑料肌理，自然胶片光影与真实镜头质感。',
+    tags: ['Krea2', 'Flux', 'Photoreal', '主力'],
+    createdAt: Date.now() - 86400000 * 3.5,
+    updatedAt: Date.now() - 3000,
+    sourceFormat: 'api',
+    pinnedParamIds: [
+      '6.text',
+      '12.unet_name',
+      '27.width',
+      '27.height',
+      '31.steps',
+      '31.seed',
+      '35.guidance',
+    ],
+    prompt: {
+      '12': {
+        class_type: 'UNETLoader',
+        inputs: {
+          unet_name: 'flux1-krea-dev_fp8_scaled.safetensors',
+          weight_dtype: 'fp8_e4m3fn',
+        },
+        _meta: { title: 'Krea 2 主模型 (UNET)' },
+      },
+      '11': {
+        class_type: 'DualCLIPLoader',
+        inputs: {
+          clip_name1: 't5xxl_fp8_e4m3fn.safetensors',
+          clip_name2: 'clip_l.safetensors',
+          type: 'flux',
+        },
+        _meta: { title: 'Dual CLIP 编码器' },
+      },
+      '10': {
+        class_type: 'VAELoader',
+        inputs: {
+          vae_name: 'ae.safetensors',
+        },
+        _meta: { title: 'VAE 解码器' },
+      },
+      '6': {
+        class_type: 'CLIPTextEncode',
+        inputs: {
+          text: 'candid 35mm film portrait of a young woman by a rainy cafe window in Tokyo at dusk, natural skin texture, warm interior tungsten light contrasting with cool blue street reflections, Kodak Portra 400, shallow depth of field',
+          clip: ['11', 0],
+        },
+        _meta: { title: '正向提示词 (Positive)' },
+      },
+      '35': {
+        class_type: 'FluxGuidance',
+        inputs: {
+          guidance: 3.5,
+          conditioning: ['6', 0],
+        },
+        _meta: { title: 'Krea 2 引导强度' },
+      },
+      '27': {
+        class_type: 'EmptySD3LatentImage',
+        inputs: {
+          width: 1024,
+          height: 1024,
+          batch_size: 1,
+        },
+        _meta: { title: '画布尺寸' },
+      },
+      '31': {
+        class_type: 'KSampler',
+        inputs: {
+          seed: 9034182765,
+          steps: 28,
+          cfg: 1.0,
+          sampler_name: 'euler',
+          scheduler: 'simple',
+          denoise: 1.0,
+          model: ['12', 0],
+          positive: ['35', 0],
+          negative: ['6', 0],
+          latent_image: ['27', 0],
+        },
+        _meta: { title: '核心采样器' },
+      },
+      '8': {
+        class_type: 'VAEDecode',
+        inputs: {
+          samples: ['31', 0],
+          vae: ['10', 0],
+        },
+        _meta: { title: 'VAE 解码' },
+      },
+      '9': {
+        class_type: 'SaveImage',
+        inputs: {
+          filename_prefix: 'Krea2_Studio',
+          images: ['8', 0],
+        },
+        _meta: { title: '保存成品' },
+      },
+    },
+  },
+  {
     id: 'wf-flux-studio',
     name: 'Flux.1 Dev — 商业人像与产品摄影',
     description: '标准高质量文生图工作流，内置 DetailDaemon 细节增强插件节点，零连线开箱即用。',

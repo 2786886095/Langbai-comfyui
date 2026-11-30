@@ -9,6 +9,8 @@ import {
   Download,
   CheckCircle2,
   AlertCircle,
+  X,
+  FolderPlus,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { SearchableSelect } from './SearchableSelect';
@@ -19,16 +21,28 @@ interface ModelsViewProps {
 
 const POPULAR_MODELS = [
   {
-    name: 'Flux.1 Dev (FP8)',
-    filename: 'flux1-dev-fp8.safetensors',
+    name: 'Anima Preview (Diffusion)',
+    filename: 'anima-preview.safetensors',
     targetDir: 'diffusion_models',
-    url: 'https://huggingface.co/Comfy-Org/flux1-dev/resolve/main/flux1-dev-fp8.safetensors',
+    url: 'https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/diffusion_models/anima-preview.safetensors',
   },
   {
-    name: 'Flux.1 Schnell (FP8)',
-    filename: 'flux1-schnell-fp8.safetensors',
+    name: 'FLUX.1 Krea Dev (FP8)',
+    filename: 'flux1-krea-dev_fp8_scaled.safetensors',
     targetDir: 'diffusion_models',
-    url: 'https://huggingface.co/Comfy-Org/flux1-schnell/resolve/main/flux1-schnell-fp8.safetensors',
+    url: 'https://huggingface.co/Comfy-Org/FLUX.1-Krea-dev_ComfyUI/resolve/main/split_files/diffusion_models/flux1-krea-dev_fp8_scaled.safetensors',
+  },
+  {
+    name: 'Qwen 3 0.6B (Anima Text Encoder)',
+    filename: 'qwen_3_06b_base.safetensors',
+    targetDir: 'text_encoders',
+    url: 'https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/text_encoders/qwen_3_06b_base.safetensors',
+  },
+  {
+    name: 'Cosmos / Qwen VAE',
+    filename: 'qwen_image_vae.safetensors',
+    targetDir: 'vae',
+    url: 'https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/vae/qwen_image_vae.safetensors',
   },
   {
     name: 'T5-XXL Text Encoder (FP8)',
@@ -49,8 +63,27 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ onToast }) => {
   const [category, setCategory] = useState('all');
   const [search, setSearch] = useState('');
   const [dlUrl, setDlUrl] = useState('');
-  const [dlDir, setDlDir] = useState('checkpoints');
+  const [dlDir, setDlDir] = useState('diffusion_models');
+  const [manualDirInput, setManualDirInput] = useState('');
+  const [showManualDir, setShowManualDir] = useState(false);
   const [data, setData] = useState<Awaited<ReturnType<typeof api.getModels>> | null>(null);
+
+  const handlePickDirectory = async () => {
+    const desktop = (window as unknown as { langbaiDesktop?: { selectDirectory?: () => Promise<string | null> } }).langbaiDesktop;
+    if (desktop?.selectDirectory) {
+      const picked = await desktop.selectDirectory();
+      if (!picked) return;
+      try {
+        await api.addModelScanDir(picked);
+        onToast(`已添加模型扫描目录：${picked}`);
+        await loadModels();
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : '添加目录失败');
+      }
+    } else {
+      setShowManualDir((v) => !v);
+    }
+  };
 
   const loadModels = async () => {
     setLoading(true);
@@ -113,6 +146,14 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ onToast }) => {
           </div>
           <button
             type="button"
+            onClick={() => void handlePickDirectory()}
+            className="btn-primary rounded-md px-3 py-1.5 text-xs font-medium inline-flex items-center gap-1.5"
+          >
+            <FolderPlus className="w-3.5 h-3.5" />
+            选择目录检测模型
+          </button>
+          <button
+            type="button"
             onClick={() => void loadModels()}
             className="btn-secondary rounded-md px-3 py-1.5 text-xs font-medium inline-flex items-center gap-1.5"
           >
@@ -121,6 +162,66 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ onToast }) => {
           </button>
         </div>
       </div>
+
+      {/* Selected Model Directories Bar */}
+      {(showManualDir || (data?.scanDirs && data.scanDirs.length > 0)) && (
+        <div className="studio-card p-3.5 space-y-2.5 text-xs">
+          {showManualDir && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!manualDirInput.trim()) return;
+                try {
+                  await api.addModelScanDir(manualDirInput.trim());
+                  setManualDirInput('');
+                  setShowManualDir(false);
+                  onToast('已添加模型扫描目录并开始扫描');
+                  await loadModels();
+                } catch (err) {
+                  onToast(err instanceof Error ? err.message : '目录无效');
+                }
+              }}
+              className="flex items-center gap-2"
+            >
+              <input
+                value={manualDirInput}
+                onChange={(e) => setManualDirInput(e.target.value)}
+                placeholder="输入本机 ComfyUI 根目录或 models 文件夹路径（如 D:\ComfyUI\models）..."
+                className="flex-1 rounded-md border border-border-subtle bg-surface-subtle px-3 py-1.5 text-xs font-mono text-ink-primary"
+              />
+              <button type="submit" className="btn-primary rounded-md px-3 py-1.5 text-xs">
+                添加并扫描
+              </button>
+            </form>
+          )}
+          {data?.scanDirs && data.scanDirs.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-ink-muted mr-1">已挂载检测目录：</span>
+              {data.scanDirs.map((dir) => (
+                <span
+                  key={dir.id}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-surface-subtle border border-border-subtle text-[11px] font-mono text-ink-primary"
+                >
+                  <FolderOpen className="w-3 h-3 text-accent" />
+                  <span className="max-w-xs truncate" title={dir.basePath}>{dir.basePath}</span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await api.removeModelScanDir(dir.id);
+                      onToast(`已移除扫描目录：${dir.name}`);
+                      await loadModels();
+                    }}
+                    className="text-ink-muted hover:text-rose-500"
+                    title="移除目录"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Local Model Downloader Bar + Quick Popular Models */}
       <div className="studio-card p-4 space-y-3">
@@ -205,13 +306,28 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ onToast }) => {
                       models/{dl.targetDir}
                     </span>
                   </div>
-                  <span className="font-mono text-[11px] text-zinc-500 dark:text-[#9AA1B2] shrink-0">
-                    {dl.status === 'completed'
-                      ? '已完成'
-                      : dl.status === 'failed'
-                      ? `失败: ${dl.error}`
-                      : `${dl.progress}% · ${dl.speedMbps} MB/s`}
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="font-mono text-[11px] text-zinc-500 dark:text-[#9AA1B2]">
+                      {dl.status === 'completed'
+                        ? '已完成'
+                        : dl.status === 'failed'
+                        ? dl.error === '已取消下载' ? '已取消' : `失败: ${dl.error}`
+                        : `${dl.progress}% · ${dl.speedMbps} MB/s`}
+                    </span>
+                    {(dl.status === 'downloading' || dl.status === 'queued') && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.cancelLocalModelDownload(dl.id);
+                          onToast(`已取消下载：${dl.filename}`);
+                          await loadModels();
+                        }}
+                        className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 border border-rose-500/30 text-[11px] font-medium"
+                      >
+                        <X className="w-3 h-3" /> 取消下载
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="h-1.5 rounded-full bg-zinc-200 dark:bg-obsidian-700 overflow-hidden">
                   <div
