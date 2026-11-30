@@ -465,6 +465,7 @@ export const api = {
         previewUrl: string;
         displayUrl: string;
         downloadUrl: string;
+        sampleUrls?: string[];
         width?: number;
         height?: number;
         score?: number;

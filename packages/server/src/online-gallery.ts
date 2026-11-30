@@ -19,6 +19,7 @@ export interface UnifiedGalleryItem {
   previewUrl: string;
   displayUrl: string;
   downloadUrl: string;
+  sampleUrls?: string[];
   width?: number;
   height?: number;
   score?: number;
@@ -132,9 +133,9 @@ export class MultiGalleryClient {
 
     switch (params.source) {
       case 'danbooru':
-        return this.searchDanbooru('danbooru', query, page, pageSize, Boolean(params.safeOnly));
+        return this.searchDanbooru('danbooru', query, page, pageSize, Boolean(params.safeOnly), params.sort || 'popular');
       case 'safebooru':
-        return this.searchDanbooru('safebooru', query, page, pageSize, true);
+        return this.searchDanbooru('safebooru', query, page, pageSize, true, params.sort || 'popular');
       case 'gelbooru':
         return this.searchGelbooru(
           query,
@@ -143,6 +144,7 @@ export class MultiGalleryClient {
           Boolean(params.safeOnly),
           params.gelbooruUserId,
           params.gelbooruApiKey,
+          params.sort || 'popular',
         );
       case 'quicktag':
         return this.searchQuickTag(query, params.collectionId || '', page, pageSize, Boolean(params.safeOnly));
@@ -161,6 +163,7 @@ export class MultiGalleryClient {
     page: number,
     pageSize: number,
     safeOnly: boolean,
+    sort = 'popular',
   ): Promise<UnifiedGalleryPage> {
     const tokens = query
       .split(/[\s,，]+/)
@@ -168,6 +171,9 @@ export class MultiGalleryClient {
       .filter(Boolean);
     if (safeOnly && !tokens.some((t) => t.startsWith('rating:'))) {
       tokens.push('rating:g');
+    }
+    if (sort === 'popular' && tokens.length < 2 && !tokens.some((t) => t.startsWith('order:'))) {
+      tokens.push('order:rank');
     }
     // Danbooru anonymous search allows up to 2 tags
     const tagStr = tokens.slice(0, 2).join(' ');
@@ -256,6 +262,7 @@ export class MultiGalleryClient {
     safeOnly: boolean,
     customUserId?: string,
     customApiKey?: string,
+    sort = 'popular',
   ): Promise<UnifiedGalleryPage> {
     const tokens = query
       .split(/[\s,，]+/)
@@ -263,6 +270,9 @@ export class MultiGalleryClient {
       .filter(Boolean);
     if (safeOnly && !tokens.some((t) => t.startsWith('rating:'))) {
       tokens.push('rating:general');
+    }
+    if (sort === 'popular' && !tokens.some((t) => t.startsWith('sort:'))) {
+      tokens.push('sort:score:desc');
     }
     const tagStr = tokens.join(' ');
     const userId = (customUserId || '').trim() || DEFAULT_GELBOORU_USER_ID;
@@ -601,6 +611,7 @@ export class MultiGalleryClient {
 
       const res = await nodeHttpGet(u.toString(), {
         Accept: 'text/html',
+        'Accept-Language': 'en-US,en;q=0.9',
         Referer: 'https://tags.gallery/',
         'User-Agent': USER_AGENT,
       });
@@ -627,16 +638,21 @@ export class MultiGalleryClient {
         );
 
       const items: UnifiedGalleryItem[] = [];
+      const seenIds = new Set<string>();
       for (const m of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
         const attrs = parseAttrs(m[1] || '');
-        const aria = attrs['aria-label'] || '';
         const href = attrs.href || '';
-        if (!aria.startsWith('Open detail: ')) continue;
         if (!href.startsWith(`/${cat}/`) || href.includes('?') || href.includes('#')) continue;
-        const tag = aria.slice('Open detail: '.length);
         const inner = m[2] || '';
+        if (!/<img\b/i.test(inner) && !attrs['aria-label']) continue;
+        const itemId = href.slice(1);
+        if (seenIds.has(itemId)) continue;
+        seenIds.add(itemId);
+
         const imgAttrs = parseAttrs(inner.match(/<img\b([^>]*)>/i)?.[1] ?? '');
         const srcAttrs = parseAttrs(inner.match(/<source\b([^>]*)>/i)?.[1] ?? '');
+        const aria = (attrs['aria-label'] || attrs.title || '').replace(/^(?:Open detail|詳細を開く|打开详情|打開詳情|상세 열기)[:：]\s*/i, '').trim();
+        const tag = imgAttrs.alt?.trim() || aria || decodeURIComponent(href.slice(cat.length + 2)).replaceAll('_', ' ');
         const rawImg = imgAttrs.src ? new URL(imgAttrs.src, 'https://tags.gallery').toString() : '';
         const rawSrcset = srcAttrs.srcset?.split(/\s|,/)[0]
           ? new URL(srcAttrs.srcset.split(/\s|,/)[0], 'https://tags.gallery').toString()
@@ -645,7 +661,7 @@ export class MultiGalleryClient {
         const displayUrl = rawImg || rawSrcset;
         items.push({
           source: 'tags-gallery',
-          id: href.slice(1),
+          id: itemId,
           kind: 'work',
           title: tag,
           author: cat === 'artist' ? tag : 'TAGs·V4.5',
@@ -674,13 +690,46 @@ export class MultiGalleryClient {
     };
   }
 
+  private async fetchArtistSamples(rawArtistTag: string): Promise<string[]> {
+    return getCached(`artist-samples:${rawArtistTag}`, 30 * 60_000, async () => {
+      const fetchForTags = async (tags: string) => {
+        const u = new URL('https://danbooru.donmai.us/posts.json');
+        u.searchParams.set('tags', tags);
+        u.searchParams.set('limit', '3');
+        const res = await nodeHttpGet(
+          u.toString(),
+          {
+            Accept: 'application/json',
+            Referer: 'https://danbooru.donmai.us/',
+            'User-Agent': USER_AGENT,
+          },
+          8_000,
+        );
+        if (res.status < 200 || res.status >= 300) return [];
+        const posts = JSON.parse(res.body.toString('utf-8')) as Array<Record<string, unknown>>;
+        return posts
+          .map((p) => String(p.preview_file_url || p.large_file_url || p.file_url || ''))
+          .filter(Boolean)
+          .slice(0, 3);
+      };
+      try {
+        const safe = await fetchForTags(`${rawArtistTag} rating:g`);
+        if (safe.length > 0) return safe;
+        return await fetchForTags(rawArtistTag);
+      } catch {
+        return [];
+      }
+    });
+  }
+
   private async searchArtistRanking(query: string, page: number, pageSize: number): Promise<UnifiedGalleryPage> {
-    const key = `artists:v2:${query}:${page}:${pageSize}`;
+    const effSize = Math.min(pageSize, 12);
+    const key = `artists:v3:${query}:${page}:${effSize}`;
     return getCached(key, 10 * 60_000, async () => {
       // Danbooru tags.json with category=1 (Artist) returns real post_count sorted descending!
       const u = new URL('https://danbooru.donmai.us/tags.json');
       u.searchParams.set('page', String(page));
-      u.searchParams.set('limit', String(pageSize));
+      u.searchParams.set('limit', String(effSize));
       u.searchParams.set('search[category]', '1');
       u.searchParams.set('search[order]', 'count');
       u.searchParams.set('search[hide_empty]', 'yes');
@@ -695,30 +744,42 @@ export class MultiGalleryClient {
         throw new Error(`画师排行榜请求失败 (HTTP ${res.status})`);
       }
       const rows = JSON.parse(res.body.toString('utf-8')) as Array<Record<string, unknown>>;
-      const items: UnifiedGalleryItem[] = rows.map((a) => {
-        const rawName = String(a.name || '');
-        const name = rawName.replaceAll('_', ' ');
-        return {
-          source: 'artist-ranking',
-          id: String(a.id),
-          kind: 'artist',
-          title: name,
-          author: `Danbooru 画师标签 · ${rawName}`,
-          previewUrl: '',
-          displayUrl: '',
-          downloadUrl: '',
-          postCount: Number(a.post_count || 0),
-          prompt: name,
-          sourceUrl: `https://danbooru.donmai.us/posts?tags=${encodeURIComponent(rawName)}`,
-        };
-      });
+
+      // Enrich each artist card with 3 representative sample thumbnails (4-way bounded concurrency)
+      const items: UnifiedGalleryItem[] = new Array(rows.length);
+      let cursor = 0;
+      await Promise.all(
+        Array.from({ length: Math.min(4, rows.length) }, async () => {
+          while (cursor < rows.length) {
+            const idx = cursor++;
+            const a = rows[idx];
+            const rawName = String(a.name || '');
+            const name = rawName.replaceAll('_', ' ');
+            const sampleUrls = rawName ? await this.fetchArtistSamples(rawName) : [];
+            items[idx] = {
+              source: 'artist-ranking',
+              id: String(a.id),
+              kind: 'artist',
+              title: name,
+              author: `Danbooru 画师 · ${rawName}`,
+              previewUrl: sampleUrls[0] || '',
+              displayUrl: sampleUrls[0] || '',
+              downloadUrl: sampleUrls[0] || '',
+              sampleUrls,
+              postCount: Number(a.post_count || 0),
+              prompt: name,
+              sourceUrl: `https://danbooru.donmai.us/posts?tags=${encodeURIComponent(rawName)}`,
+            };
+          }
+        }),
+      );
 
       return {
         source: 'artist-ranking',
         page,
-        pageSize,
-        total: items.length < pageSize ? (page - 1) * pageSize + items.length : page * pageSize + pageSize,
-        hasMore: items.length >= pageSize,
+        pageSize: effSize,
+        total: items.length < effSize ? (page - 1) * effSize + items.length : page * effSize + effSize,
+        hasMore: items.length >= effSize,
         items,
       };
     });

@@ -137,6 +137,7 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
   const [query, setQuery] = useState('');
   const [promptQuery, setPromptQuery] = useState('');
   const [aitagSort, setAitagSort] = useState<'new' | 'monthly'>('new');
+  const [booruSort, setBooruSort] = useState<'popular' | 'latest'>('popular');
   const [timeRange, setTimeRange] = useState('all');
   const [safeOnly, setSafeOnly] = useState(true);
   const [collectionId, setCollectionId] = useState('');
@@ -204,9 +205,10 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
           source: targetSource,
           q: overrideQuery.trim(),
           page: targetPage,
-          pageSize: 24,
+          pageSize: targetSource === 'artist-ranking' ? 12 : 24,
           collectionId: overrideCollection,
           category: targetSource === 'tags-gallery' ? tagsCategory : undefined,
+          sort: targetSource === 'danbooru' || targetSource === 'safebooru' || targetSource === 'gelbooru' ? booruSort : undefined,
           safeOnly: targetSource === 'safebooru' ? true : safeOnly,
         });
         setUnifiedItems(res.items);
@@ -228,7 +230,7 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
 
   useEffect(() => {
     void fetchCurrent(source, page, query, collectionId);
-  }, [source, page, aitagSort, timeRange, safeOnly, collectionId, tagsCategory]);
+  }, [source, page, aitagSort, booruSort, timeRange, safeOnly, collectionId, tagsCategory]);
 
   const switchSource = (next: GallerySourceId) => {
     setSource(next);
@@ -290,6 +292,24 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
             <p className="text-xs text-ink-muted mt-0.5">{activeSourceMeta.desc}</p>
           </div>
           <div className="flex items-center gap-2">
+            {(source === 'danbooru' || source === 'safebooru' || source === 'gelbooru') && (
+              <div className="inline-flex rounded-lg bg-surface-subtle border border-border-subtle p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => { setBooruSort('popular'); setPage(1); }}
+                  className={`px-2.5 py-1 rounded-md font-medium transition-colors ${booruSort === 'popular' ? 'bg-panel text-accent shadow-xs' : 'text-ink-secondary'}`}
+                >
+                  热门高分
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setBooruSort('latest'); setPage(1); }}
+                  className={`px-2.5 py-1 rounded-md font-medium transition-colors ${booruSort === 'latest' ? 'bg-panel text-accent shadow-xs' : 'text-ink-secondary'}`}
+                >
+                  最新上传
+                </button>
+              </div>
+            )}
             {(source === 'danbooru' || source === 'gelbooru') && (
               <button
                 type="button"
@@ -520,49 +540,94 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
             ))}
           </div>
         ) : source === 'artist-ranking' ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {unifiedItems.map((artist, idx) => (
-              <div
-                key={artist.id}
-                className="rounded-xl bg-panel border border-border-subtle p-4 flex items-center justify-between gap-3 hover:border-accent/50 transition-colors"
-              >
-                <div className="min-w-0 flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-lg bg-accent/15 text-accent font-mono text-xs font-bold flex items-center justify-center shrink-0">
-                    {(page - 1) * 24 + idx + 1}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold text-ink-primary font-mono truncate">{artist.title}</div>
-                    <div className="text-[11px] text-ink-muted truncate">{artist.author}</div>
-                    <div className="text-[11px] text-amber-500 inline-flex items-center gap-1 mt-0.5 font-mono">
-                      <Trophy className="w-3 h-3" /> {(artist.postCount ?? 0).toLocaleString()} 作品
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {unifiedItems.map((artist, idx) => {
+              const samples = artist.sampleUrls?.length
+                ? artist.sampleUrls
+                : artist.previewUrl
+                  ? [artist.previewUrl]
+                  : [];
+              return (
+                <div
+                  key={artist.id}
+                  className="rounded-xl bg-panel border border-border-subtle p-3.5 flex flex-col gap-3 hover:border-accent/50 transition-colors"
+                >
+                  <div className="flex items-center justify-between gap-2.5">
+                    <div className="min-w-0 flex items-center gap-2.5">
+                      <div className="w-7 h-7 rounded-lg bg-accent/15 text-accent font-mono text-xs font-bold flex items-center justify-center shrink-0">
+                        {(page - 1) * 12 + idx + 1}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-ink-primary font-mono truncate" title={artist.title}>
+                          {artist.title}
+                        </div>
+                        <div className="text-[11px] text-amber-500 inline-flex items-center gap-1 font-mono">
+                          <Trophy className="w-3 h-3" /> {(artist.postCount ?? 0).toLocaleString()} 作品
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(artist.title);
+                          onNotify(`已复制画师标签：${artist.title}`);
+                        }}
+                        className="inline-flex items-center justify-center gap-1 px-2 py-1 rounded-md bg-surface-subtle hover:bg-surface-hover border border-border-subtle text-[11px] text-ink-primary transition-colors"
+                        title="复制画师 Tag"
+                      >
+                        <Copy className="w-3 h-3" /> 复制
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuery(artist.title.replaceAll(' ', '_'));
+                          setSource('danbooru');
+                          setPage(1);
+                        }}
+                        className="px-2 py-1 rounded-md bg-accent/15 hover:bg-accent/25 text-[11px] text-accent font-medium transition-colors"
+                      >
+                        看全部
+                      </button>
                     </div>
                   </div>
+
+                  {/* 3 Representative Sample Thumbnails */}
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {[0, 1, 2].map((slot) => {
+                      const imgUrl = samples[slot];
+                      return imgUrl ? (
+                        <button
+                          key={slot}
+                          type="button"
+                          onClick={() => {
+                            setQuery(artist.title.replaceAll(' ', '_'));
+                            setSource('danbooru');
+                            setPage(1);
+                          }}
+                          className="group relative aspect-square rounded-lg overflow-hidden bg-surface-subtle border border-border-subtle/70"
+                          title={`查看 ${artist.title} 代表作`}
+                        >
+                          <img
+                            src={proxyImg(imgUrl)}
+                            alt={`${artist.title} sample ${slot + 1}`}
+                            loading="lazy"
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                          />
+                        </button>
+                      ) : (
+                        <div
+                          key={slot}
+                          className="aspect-square rounded-lg bg-surface-subtle/60 border border-border-subtle/40 flex items-center justify-center text-[10px] text-ink-muted"
+                        >
+                          {slot === 0 ? '暂无样例' : ''}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div className="flex flex-col gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(artist.title);
-                      onNotify(`已复制画师标签：${artist.title}`);
-                    }}
-                    className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-md bg-surface-subtle hover:bg-surface-hover border border-border-subtle text-[11px] text-ink-primary"
-                  >
-                    <Copy className="w-3 h-3" /> 复制 Tag
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQuery(artist.title.replaceAll(' ', '_'));
-                      setSource('danbooru');
-                      setPage(1);
-                    }}
-                    className="px-2.5 py-1 rounded-md bg-accent/15 hover:bg-accent/25 text-[11px] text-accent font-medium"
-                  >
-                    看代表作
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         ) : (
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
