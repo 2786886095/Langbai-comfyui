@@ -59,18 +59,17 @@ const DEFAULT_INSTANCES: ComfyInstance[] = [
   },
   {
     id: 'inst-colab-a100',
-    name: 'Google Colab Pro (A100 算力节点)',
+    name: 'Google Colab Pro (A100)',
     type: 'colab',
-    url: 'https://your-colab-tunnel.trycloudflare.com',
+    url: '',
     status: 'offline',
     colab: {
-      bridgeUrl: 'https://your-colab-bridge.trycloudflare.com',
+      bridgeUrl: '',
       totalCredits: 100,
-      initialUsedCredits: 14.6,
+      initialUsedCredits: 0,
       hourlyCreditRate: 13.08,
       gpuTier: 'A100-40GB',
       autoShutdownThresholdCredits: 5,
-      simulateIfDisconnected: true,
     },
   },
 ];

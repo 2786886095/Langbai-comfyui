@@ -95,10 +95,11 @@ test('POST /api/workflows/import compiles custom workflow and duplicate/delete w
   assert.equal(del.status, 200);
 });
 
-test('Colab telemetry, model download queue, and manual shutdown work end-to-end', async () => {
+test('Colab telemetry returns honest disconnected state when no bridgeUrl is configured', async () => {
   const t1 = await (await fetch(`${BASE_URL}/api/colab/inst-colab-a100/telemetry`)).json();
-  assert.equal(t1.runtimeActive, true);
-  assert.ok(t1.remainingCredits > 0);
+  assert.equal(t1.connected, false);
+  assert.equal(t1.simulated, false);
+  assert.equal(t1.runtimeActive, false);
 
   const dl = await fetch(`${BASE_URL}/api/colab/inst-colab-a100/download`, {
     method: 'POST',
@@ -108,14 +109,12 @@ test('Colab telemetry, model download queue, and manual shutdown work end-to-end
       targetDir: 'loras',
     }),
   });
-  assert.equal(dl.status, 200);
-  const dlTask = await dl.json();
-  assert.equal(dlTask.filename, 'test_lora.safetensors');
+  assert.equal(dl.status, 400);
 
   const sd = await fetch(`${BASE_URL}/api/colab/inst-colab-a100/shutdown`, { method: 'POST' });
   assert.equal(sd.status, 200);
-  const t2 = await (await fetch(`${BASE_URL}/api/colab/inst-colab-a100/telemetry`)).json();
-  assert.equal(t2.runtimeActive, false);
+  const sdData = await sd.json();
+  assert.equal(sdData.success, false);
 });
 
 test('Kernel settings persistence and MCP audit event recording work cleanly', async () => {

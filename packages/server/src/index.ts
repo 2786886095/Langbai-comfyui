@@ -329,9 +329,13 @@ app.post('/api/colab/:instanceId/download', async (req, res) => {
     res.status(400).json({ error: 'url is required' });
     return;
   }
-  const task = await colabManager.triggerModelDownload(inst, url, targetDir || 'checkpoints', filename);
-  broadcast('colab:download', task);
-  res.json(task);
+  try {
+    const task = await colabManager.triggerModelDownload(inst, url, targetDir || 'checkpoints', filename);
+    broadcast('colab:download', task);
+    res.json(task);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
 });
 
 app.post('/api/colab/:instanceId/shutdown', async (req, res) => {
@@ -344,18 +348,6 @@ app.post('/api/colab/:instanceId/shutdown', async (req, res) => {
   const telemetry = await colabManager.getTelemetry(inst);
   broadcast('telemetry:colab', telemetry);
   res.json(result);
-});
-
-app.post('/api/colab/:instanceId/restart-sim', async (req, res) => {
-  const inst = store.getState().instances.find((i) => i.id === req.params.instanceId);
-  if (!inst || inst.type !== 'colab') {
-    res.status(404).json({ error: 'Colab instance not found' });
-    return;
-  }
-  colabManager.restartSimulated(inst);
-  const telemetry = await colabManager.getTelemetry(inst);
-  broadcast('telemetry:colab', telemetry);
-  res.json({ ok: true, telemetry });
 });
 
 // ---- Workflows & Universal Compiler ----

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import {
   LayoutGrid,
   FolderKanban,
@@ -7,6 +7,7 @@ import {
   Server,
   Puzzle,
   Bot,
+  Settings,
   Search,
   Play,
   Sun,
@@ -28,9 +29,10 @@ import { ModelsView } from './components/ModelsView';
 import { InstancesView } from './components/InstancesView';
 import { PluginsView } from './components/PluginsView';
 import { McpHubView } from './components/McpHubView';
+import { SettingsView, type UiPreferences } from './components/SettingsView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
-type NavTab = 'studio' | 'workflows' | 'models' | 'instances' | 'plugins' | 'mcp';
+type NavTab = 'studio' | 'workflows' | 'models' | 'instances' | 'plugins' | 'mcp' | 'settings';
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<WorkbenchSnapshot | null>(null);
@@ -43,6 +45,21 @@ export default function App() {
     const saved = localStorage.getItem('langbai-sound');
     return saved ? saved === 'on' : true;
   });
+  const [prefs, setPrefs] = useState<UiPreferences>(() => {
+    try {
+      const saved = localStorage.getItem('langbai-ui-prefs');
+      if (saved) return { fontWeight: 500, fontSize: 13, reducedMotion: false, ...JSON.parse(saved) };
+    } catch {
+      // ignore
+    }
+    return { fontWeight: 500, fontSize: 13, reducedMotion: false };
+  });
+
+  useEffect(() => {
+    document.documentElement.style.setProperty('--ui-font-weight', String(prefs.fontWeight));
+    document.documentElement.style.setProperty('--ui-font-size', `${prefs.fontSize}px`);
+    localStorage.setItem('langbai-ui-prefs', JSON.stringify(prefs));
+  }, [prefs]);
   const soundEnabledRef = useRef(soundEnabled);
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
@@ -310,44 +327,75 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-screen flex flex-col">
-      <TelemetryBar
-        activeInstance={snapshot.activeInstance}
-        telemetry={snapshot.telemetry}
-        colabTelemetry={snapshot.colabTelemetry}
-        darkMode={darkMode}
-        soundEnabled={soundEnabled}
-        onToggleTheme={() => setDarkMode((d) => !d)}
-        onToggleSound={() => setSoundEnabled((s) => !s)}
-        onOpenPalette={() => setPaletteOpen(true)}
-        onGoInstances={() => setNav('instances')}
-      />
+    <MotionConfig reducedMotion={prefs.reducedMotion ? 'always' : 'user'}>
+      <div className="min-h-screen flex flex-col">
+        <TelemetryBar
+          activeInstance={snapshot.activeInstance}
+          telemetry={snapshot.telemetry}
+          colabTelemetry={snapshot.colabTelemetry}
+          darkMode={darkMode}
+          soundEnabled={soundEnabled}
+          onToggleTheme={() => setDarkMode((d) => !d)}
+          onToggleSound={() => setSoundEnabled((s) => !s)}
+          onOpenPalette={() => setPaletteOpen(true)}
+          onGoInstances={() => setNav('instances')}
+          onGoSettings={() => setNav('settings')}
+        />
 
-      <div className="flex-1 flex min-h-0">
-        {/* High-Contrast Left Navigation Rail */}
-        <aside className="w-16 sm:w-[96px] border-r studio-glass flex flex-col items-center py-3 gap-1 shrink-0">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = nav === item.id;
-            return (
-              <button
-                key={item.id}
+        <div className="flex-1 flex min-h-0">
+          {/* High-Contrast Left Navigation Rail with Pinned Bottom Settings & Tactile Spring Motion */}
+          <aside className="w-16 sm:w-[96px] border-r studio-glass flex flex-col items-center justify-between py-3 shrink-0">
+            <div className="flex flex-col items-center gap-1 w-full px-1.5">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = nav === item.id;
+                return (
+                  <motion.button
+                    key={item.id}
+                    whileHover={{ x: 1 }}
+                    whileTap={{ scale: 0.96 }}
+                    type="button"
+                    title={item.label}
+                    aria-label={item.label}
+                    onClick={() => setNav(item.id)}
+                    className={`relative w-full py-2.5 px-1.5 rounded-lg flex flex-col items-center gap-1 text-xs font-medium border transition-all duration-150 ${
+                      active
+                        ? 'bg-blue-500/12 border-blue-500/35 text-blue-600 dark:text-blue-400 shadow-sm'
+                        : 'border-transparent text-zinc-700 dark:text-[#C4CAD6] hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-obsidian-850'
+                    }`}
+                  >
+                    {active && (
+                      <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-blue-500" />
+                    )}
+                    <Icon className="w-4 h-4" />
+                    <span className="hidden sm:block whitespace-nowrap text-[11px]">{item.label}</span>
+                  </motion.button>
+                );
+              })}
+            </div>
+
+            <div className="w-full px-1.5 pt-2 border-t">
+              <motion.button
+                whileHover={{ x: 1 }}
+                whileTap={{ scale: 0.96 }}
                 type="button"
-                title={item.label}
-                aria-label={item.label}
-                onClick={() => setNav(item.id)}
-                className={`w-12 sm:w-[82px] py-2.5 px-1.5 rounded-lg flex flex-col items-center gap-1 text-[11px] font-medium border transition-colors duration-100 ${
-                  active
-                    ? 'bg-blue-500/12 border-blue-500/35 text-blue-600 dark:text-blue-400'
-                    : 'border-transparent text-zinc-700 dark:text-[#C2C7D4] hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-obsidian-850'
+                title="设置"
+                aria-label="设置"
+                onClick={() => setNav('settings')}
+                className={`relative w-full py-2.5 px-1.5 rounded-lg flex flex-col items-center gap-1 text-xs font-medium border transition-all duration-150 ${
+                  nav === 'settings'
+                    ? 'bg-blue-500/12 border-blue-500/35 text-blue-600 dark:text-blue-400 shadow-sm'
+                    : 'border-transparent text-zinc-700 dark:text-[#C4CAD6] hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-obsidian-850'
                 }`}
               >
-                <Icon className="w-4 h-4" />
-                <span className="hidden sm:block whitespace-nowrap">{item.label}</span>
-              </button>
-            );
-          })}
-        </aside>
+                {nav === 'settings' && (
+                  <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-blue-500" />
+                )}
+                <Settings className="w-4 h-4" />
+                <span className="hidden sm:block whitespace-nowrap text-[11px]">设置</span>
+              </motion.button>
+            </div>
+          </aside>
 
         {/* Main Workspace Canvas */}
         <main className="flex-1 p-4 sm:p-6 overflow-y-auto">
@@ -486,6 +534,22 @@ export default function App() {
                 <McpHubView events={snapshot.mcpEvents} onToast={showToast} />
               </ErrorBoundary>
             )}
+
+            {nav === 'settings' && (
+              <ErrorBoundary scopeName="软件设置">
+                <SettingsView
+                  darkMode={darkMode}
+                  soundEnabled={soundEnabled}
+                  prefs={prefs}
+                  kernelSettings={snapshot.kernelSettings}
+                  onToggleTheme={setDarkMode}
+                  onToggleSound={setSoundEnabled}
+                  onChangePrefs={(patch) => setPrefs((p) => ({ ...p, ...patch }))}
+                  onRefreshState={loadState}
+                  onToast={showToast}
+                />
+              </ErrorBoundary>
+            )}
           </motion.div>
         </main>
       </div>
@@ -576,6 +640,7 @@ export default function App() {
           </motion.div>
         )}
       </AnimatePresence>
-    </div>
+      </div>
+    </MotionConfig>
   );
 }

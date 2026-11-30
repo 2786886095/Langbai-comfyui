@@ -5,16 +5,16 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['Inter', 'Microsoft YaHei UI', 'PingFang SC', '-apple-system', 'Segoe UI', 'sans-serif'],
-        mono: ['JetBrains Mono', 'Cascadia Code', 'Consolas', 'ui-monospace', 'monospace'],
+        sans: ['Microsoft YaHei UI', 'Segoe UI Variable', 'Segoe UI', 'PingFang SC', 'Noto Sans SC', 'sans-serif'],
+        mono: ['Cascadia Code', 'JetBrains Mono', 'Consolas', 'ui-monospace', 'monospace'],
       },
       colors: {
         obsidian: {
-          950: '#16181D', // Main viewport / deep surface (comfortable slate, NEVER harsh #000)
-          900: '#1E2128', // Sidebar & cards
-          850: '#252932', // Inputs & inset controls
-          800: '#2E333E', // Hover & active pills
-          700: '#3C4250', // Crisp visible borders
+          950: '#14161B',
+          900: '#1C1F26',
+          850: '#242832',
+          800: '#2D323E',
+          700: '#383E4C',
         },
       },
     },

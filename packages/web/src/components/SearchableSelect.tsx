@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
 import { ChevronDown, Check, Search } from 'lucide-react';
 
 export type SelectOption = string | { value: string; label: string };
@@ -116,8 +117,15 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
         />
       </button>
 
-      {open && (
-        <div className="absolute left-0 right-0 mt-1 z-50 min-w-[160px] rounded-lg border border-zinc-300 dark:border-obsidian-700 bg-white dark:bg-obsidian-900 shadow-2xl overflow-hidden">
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            initial={{ opacity: 0, y: -4, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -4, scale: 0.98 }}
+            transition={{ type: 'spring', stiffness: 500, damping: 32 }}
+            className="absolute left-0 right-0 mt-1 z-50 min-w-[160px] rounded-lg border border-zinc-300 dark:border-obsidian-700 bg-white dark:bg-obsidian-900 shadow-2xl overflow-hidden"
+          >
           {searchable && normalized.length > 5 && (
             <div className="flex items-center gap-2 px-2.5 py-2 border-b border-zinc-200 dark:border-obsidian-700 bg-zinc-50 dark:bg-obsidian-850">
               <Search className="w-3.5 h-3.5 text-zinc-500 dark:text-[#9AA1B2] shrink-0" />
@@ -176,8 +184,9 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
               })
             )}
           </div>
-        </div>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

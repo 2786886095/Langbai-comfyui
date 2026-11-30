@@ -18,7 +18,6 @@ import {
   CheckCircle2,
   AlertTriangle,
   Trash2,
-  RotateCcw,
 } from 'lucide-react';
 import type { ColabTelemetry, ComfyInstance, KernelSettings, KernelTaskProgress } from '@langbai/core';
 import { api } from '../lib/api';
@@ -87,6 +86,14 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
   const colabInstance =
     instances.find((i) => i.id === activeInstanceId && i.type === 'colab') ||
     instances.find((i) => i.type === 'colab');
+
+  const [colabEditUrl, setColabEditUrl] = useState(colabInstance?.url || '');
+  const [colabEditBridge, setColabEditBridge] = useState(colabInstance?.colab?.bridgeUrl || '');
+
+  useEffect(() => {
+    setColabEditUrl(colabInstance?.url || '');
+    setColabEditBridge(colabInstance?.colab?.bridgeUrl || '');
+  }, [colabInstance?.id, colabInstance?.url, colabInstance?.colab?.bridgeUrl]);
 
   const [localColabStats, setLocalColabStats] = useState<ColabTelemetry | null>(
     colabTelemetry ?? cachedColabStats
@@ -280,56 +287,97 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
         </div>
       </div>
 
-      {/* SECTION 2: Dedicated Google Colab Command Center */}
+      {/* SECTION 2: Dedicated Google Colab Command Center (Real connection only, no demo mode!) */}
       {colabInstance && localColabStats && (
         <div className="studio-card p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <div className="h-9 w-9 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-obsidian-950 flex items-center justify-center">
-                <Cloud className="w-4 h-4 text-zinc-700 dark:text-zinc-200" />
+              <div className="h-9 w-9 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-obsidian-950 flex items-center justify-center shrink-0">
+                <Cloud className="w-4 h-4 text-amber-500" />
               </div>
               <div>
                 <div className="flex items-center gap-2">
                   <h3 className="text-sm font-semibold">Google Colab 算力监控与计费护卫</h3>
-                  {localColabStats.simulated && (
-                    <span className="rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] font-mono text-zinc-500 dark:text-zinc-400">
-                      演示模式 · 接入 colab_bridge.py 即实时
-                    </span>
-                  )}
+                  <span
+                    className={`rounded px-2 py-0.5 text-[11px] font-mono ${
+                      localColabStats.connected
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-zinc-200/80 dark:bg-obsidian-800 text-zinc-600 dark:text-[#B4B8C4]'
+                    }`}
+                  >
+                    {localColabStats.connected ? 'Bridge 已连接' : '未连接 Bridge'}
+                  </span>
                 </div>
-                <p className="text-xs text-zinc-500">
-                  实时追踪使用时长、GPU 参数、额度消耗与剩余、模型下载进度，支持一键销毁停计费
+                <p className="text-xs text-zinc-500 dark:text-[#9AA1B2]">
+                  接入 colab/Langbai_ComfyUI_Colab.ipynb 输出的双隧道地址即可实时监控时长、额度、下载并一键停机
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              {!localColabStats.runtimeActive && localColabStats.simulated && (
-                <button
-                  onClick={async () => {
-                    await api.colabRestartSim(colabInstance.id);
-                    const s = await api.getColabTelemetry(colabInstance.id);
-                    setLocalColabStats(s);
-                    onToast('已重启 Colab 演示实例');
-                  }}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  重新启动演示
-                </button>
-              )}
+            <motion.button
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.96 }}
+              disabled={!localColabStats.connected || !localColabStats.runtimeActive}
+              onClick={() => setConfirmShutdown(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3.5 py-2 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-600 hover:text-white disabled:opacity-40 transition-colors shrink-0"
+            >
+              <Power className="w-3.5 h-3.5" />
+              手动关闭机子 (停计费)
+            </motion.button>
+          </div>
 
+          {/* Inline Real Colab Connection Config Bar when disconnected */}
+          {!localColabStats.connected && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await api.createInstance({
+                  ...colabInstance,
+                  url: colabEditUrl.trim(),
+                  colab: {
+                    ...(colabInstance.colab ?? {
+                      totalCredits: 100,
+                      initialUsedCredits: 0,
+                      hourlyCreditRate: 13.08,
+                      gpuTier: 'A100-40GB',
+                    }),
+                    bridgeUrl: colabEditBridge.trim(),
+                  },
+                });
+                await onRefreshState();
+                const s = await api.getColabTelemetry(colabInstance.id);
+                setLocalColabStats(s);
+                onToast(s.connected ? '已成功连接到真实 Colab Bridge' : '配置已保存，尚未探测到在线 Bridge');
+              }}
+              className="rounded-lg border border-dashed border-zinc-300 dark:border-obsidian-700 bg-zinc-50 dark:bg-obsidian-850/60 p-3.5 grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end"
+            >
+              <label className="md:col-span-5 space-y-1 text-xs">
+                <span className="text-zinc-600 dark:text-[#C2C7D4]">ComfyUI 隧道地址</span>
+                <input
+                  value={colabEditUrl}
+                  onChange={(e) => setColabEditUrl(e.target.value)}
+                  placeholder="https://xxxx.trycloudflare.com"
+                  className="w-full rounded-md border bg-white dark:bg-obsidian-900 px-3 py-1.5 text-xs font-mono"
+                />
+              </label>
+              <label className="md:col-span-5 space-y-1 text-xs">
+                <span className="text-zinc-600 dark:text-[#C2C7D4]">Colab Bridge 地址</span>
+                <input
+                  value={colabEditBridge}
+                  onChange={(e) => setColabEditBridge(e.target.value)}
+                  placeholder="https://yyyy.trycloudflare.com"
+                  className="w-full rounded-md border bg-white dark:bg-obsidian-900 px-3 py-1.5 text-xs font-mono"
+                />
+              </label>
               <motion.button
                 whileTap={{ scale: 0.97 }}
-                disabled={!localColabStats.runtimeActive}
-                onClick={() => setConfirmShutdown(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-500 hover:text-white disabled:opacity-40 transition-colors"
+                type="submit"
+                className="md:col-span-2 btn-primary rounded-md py-1.5 px-3 text-xs font-semibold h-[32px]"
               >
-                <Power className="w-3.5 h-3.5" />
-                {localColabStats.runtimeActive ? '手动关闭机子 (停计费)' : '机子已关闭'}
+                保存并连接
               </motion.button>
-            </div>
-          </div>
+            </form>
+          )}
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="rounded-lg border bg-zinc-50/70 dark:bg-obsidian-950/60 p-3.5">
@@ -337,10 +385,14 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
                 <Clock className="w-3.5 h-3.5" /> 本次使用时间
               </div>
               <div className="text-lg font-mono font-semibold">
-                {formatDuration(localColabStats.uptimeSeconds)}
+                {localColabStats.connected ? formatDuration(localColabStats.uptimeSeconds) : '--:--:--'}
               </div>
-              <div className="text-[10px] text-zinc-400 mt-1">
-                {localColabStats.runtimeActive ? '运行计费中' : '已安全释放'}
+              <div className="text-[11px] text-zinc-500 dark:text-[#9AA1B2] mt-1">
+                {localColabStats.connected
+                  ? localColabStats.runtimeActive
+                    ? '运行计费中'
+                    : '已安全释放'
+                  : '等待连接 Colab Bridge'}
               </div>
             </div>
 
@@ -438,7 +490,14 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
             </div>
 
             <div className="space-y-2">
-              {localColabStats.downloads.map((dl) => (
+              {localColabStats.downloads.length === 0 ? (
+                <div className="rounded-lg border border-dashed bg-zinc-50/50 dark:bg-obsidian-850/40 px-4 py-3 text-xs text-zinc-500 dark:text-[#9AA1B2]">
+                  {localColabStats.connected
+                    ? '当前 Colab 无正在下载的模型任务。'
+                    : '连接真实 Colab Bridge 后，可在此下发模型并实时查看下载速度与进度。'}
+                </div>
+              ) : (
+                localColabStats.downloads.map((dl) => (
                 <div
                   key={dl.id}
                   className="rounded-lg border bg-zinc-50/70 dark:bg-obsidian-950/60 p-3 space-y-1.5"
@@ -470,9 +529,10 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
                           : 'bg-zinc-900 dark:bg-zinc-200'
                       }`}
                     />
+                    </div>
                   </div>
-                </div>
-              ))}
+                ))
+              )}
             </div>
           </div>
         </div>

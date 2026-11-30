@@ -13,6 +13,8 @@
   --text-muted: #525b6c;
   --accent: #2563eb;
   --accent-soft: rgba(37, 99, 235, 0.14);
+  --ui-font-weight: 500;
+  --ui-font-size: 13px;
 }
 
 .dark {
@@ -32,10 +34,16 @@
   * {
     border-color: var(--border);
   }
+  html {
+    font-size: 16px;
+  }
   body {
     background-color: var(--bg-window);
     color: var(--text-primary);
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    font-weight: var(--ui-font-weight);
+    font-size: var(--ui-font-size);
+    -webkit-font-smoothing: auto;
+    text-rendering: optimizeLegibility;
     font-variant-numeric: tabular-nums;
   }
 }
