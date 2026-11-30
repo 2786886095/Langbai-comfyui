@@ -202,6 +202,26 @@ export class MultiGalleryClient {
 
       const primaryHost = source === 'safebooru' ? 'https://safebooru.donmai.us' : 'https://danbooru.donmai.us';
       let usedHost = primaryHost;
+      const countPromise = getCached(`booru:count:${source}:${tagStr}`, 10 * 60_000, async () => {
+        const countHost = source === 'safebooru' ? 'https://danbooru.donmai.us' : primaryHost;
+        try {
+          const cu = new URL(`${countHost}/counts/posts.json`);
+          if (tagStr) cu.searchParams.set('tags', tagStr);
+          const cr = await nodeHttpGet(
+            cu.toString(),
+            { Accept: 'application/json', Referer: `${countHost}/`, 'User-Agent': USER_AGENT },
+            3_000,
+          );
+          if (cr.status >= 200 && cr.status < 300) {
+            const cj = JSON.parse(cr.body.toString('utf-8')) as { counts?: { posts?: number } };
+            const n = Number(cj.counts?.posts);
+            if (Number.isFinite(n) && n >= 0) return n;
+          }
+        } catch {
+          // optional
+        }
+        return undefined;
+      });
       let res: Awaited<ReturnType<typeof nodeHttpGet>>;
       try {
         res = await tryHost(primaryHost);
@@ -252,12 +272,19 @@ export class MultiGalleryClient {
           };
         });
 
+      const realTotal = await Promise.race([
+        countPromise,
+        new Promise<undefined>((r) => setTimeout(() => r(undefined), 500)),
+      ]);
+      const fallbackTotal = items.length < pageSize ? (page - 1) * pageSize + items.length : page * pageSize + pageSize;
+      const total = realTotal !== undefined ? realTotal : fallbackTotal;
+
       return {
         source,
         page,
         pageSize,
-        total: items.length < pageSize ? (page - 1) * pageSize + items.length : page * pageSize + pageSize,
-        hasMore: items.length >= pageSize,
+        total,
+        hasMore: realTotal !== undefined ? page * pageSize < realTotal : items.length >= pageSize,
         items,
       };
     });

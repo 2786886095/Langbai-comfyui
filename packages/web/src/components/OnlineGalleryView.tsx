@@ -243,15 +243,17 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
     void fetchCurrent(source, page, query, collectionId);
   }, [source, page, aitagSort, booruSort, timeRange, safeOnly, collectionId, tagsCategory, tagsVersion]);
 
+  const perPage = source === 'aitag' || source === 'artist-ranking' ? 12 : 24;
+  const totalPages = total > 0 ? Math.max(1, Math.ceil(total / perPage)) : 0;
+
   const jumpToPage = () => {
     const parsed = Math.floor(Number(pageInput));
     if (!Number.isFinite(parsed) || parsed < 1) {
       setPageInput(String(page));
       return;
     }
-    const perPage = source === 'aitag' || source === 'artist-ranking' ? 12 : 24;
-    const maxKnown = total > 0 ? Math.max(1, Math.ceil(total / perPage)) : 500;
-    const capped = Math.min(Math.max(1, parsed), Math.min(500, maxKnown > 1 ? maxKnown : 500));
+    const maxAllowed = totalPages > 0 ? Math.min(500, totalPages) : 500;
+    const capped = Math.min(Math.max(1, parsed), maxAllowed);
     setPageInput(String(capped));
     if (capped !== page) setPage(capped);
   };
@@ -738,14 +740,16 @@ export const OnlineGalleryView: React.FC<Props> = ({ onApplyParams, onNotify }) 
             <input
               type="number"
               min={1}
-              max={500}
+              max={totalPages > 0 ? Math.min(500, totalPages) : 500}
               value={pageInput}
               onChange={(e) => setPageInput(e.target.value)}
               onBlur={jumpToPage}
               aria-label="输入页码"
               className="w-16 px-2 py-1 rounded-lg bg-surface-subtle border border-border-subtle text-center font-mono text-xs text-ink-primary focus:outline-none focus:border-accent"
             />
-            <span>页</span>
+            <span className="font-mono text-ink-muted">
+              {totalPages > 0 ? `/ ${totalPages.toLocaleString()} 页` : '页'}
+            </span>
             <button
               type="submit"
               disabled={loading}
