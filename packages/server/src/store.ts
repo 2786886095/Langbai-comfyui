@@ -1,0 +1,260 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  ComfyInstance,
+  ComfyObjectInfo,
+  ExecutionJob,
+  KernelSettings,
+  McpActivityEvent,
+  PRESET_WORKFLOWS,
+  WorkflowRecord,
+} from '@langbai/core';
+
+export interface PersistedState {
+  instances: ComfyInstance[];
+  activeInstanceId: string;
+  workflows: WorkflowRecord[];
+  activeWorkflowId: string;
+  jobs: ExecutionJob[];
+  mcpEvents: McpActivityEvent[];
+  kernelSettings: KernelSettings;
+}
+
+const DEFAULT_KERNEL_SETTINGS: KernelSettings = {
+  useCnMirror: true,
+  hfMirrorUrl: 'https://hf-mirror.com',
+  gitMirrorPrefix: 'https://ghfast.top/',
+  vramMode: 'auto',
+  fp16Vae: false,
+  cpuVae: false,
+  previewMethod: 'auto',
+  extraModelPaths: [],
+};
+
+const DATA_DIR = process.env.LANGBAI_DATA_DIR
+  ? path.resolve(process.env.LANGBAI_DATA_DIR, 'runtime')
+  : path.resolve(process.cwd(), '../../data/runtime');
+const STATE_FILE = path.join(DATA_DIR, 'workbench-state.json');
+
+const LOCAL_COMFY_DEFAULT = process.env.LANGBAI_DATA_DIR
+  ? path.resolve(process.env.LANGBAI_DATA_DIR, 'comfyui-local')
+  : path.resolve(process.cwd(), '../../data/comfyui-local');
+
+const DEFAULT_INSTANCES: ComfyInstance[] = [
+  {
+    id: 'inst-local-default',
+    name: '本机 ComfyUI (8188)',
+    type: 'local-external',
+    url: 'http://127.0.0.1:8188',
+    status: 'offline',
+  },
+  {
+    id: 'inst-local-managed',
+    name: '工作台托管内核 (可一键下载维护)',
+    type: 'local-managed',
+    url: 'http://127.0.0.1:8189',
+    localPath: LOCAL_COMFY_DEFAULT,
+    launchArgs: ['--listen', '127.0.0.1', '--port', '8189'],
+    status: 'offline',
+  },
+  {
+    id: 'inst-colab-a100',
+    name: 'Google Colab Pro (A100 算力节点)',
+    type: 'colab',
+    url: 'https://your-colab-tunnel.trycloudflare.com',
+    status: 'offline',
+    colab: {
+      bridgeUrl: 'https://your-colab-bridge.trycloudflare.com',
+      totalCredits: 100,
+      initialUsedCredits: 14.6,
+      hourlyCreditRate: 13.08,
+      gpuTier: 'A100-40GB',
+      autoShutdownThresholdCredits: 5,
+      simulateIfDisconnected: true,
+    },
+  },
+];
+
+class WorkbenchStore {
+  private state: PersistedState;
+  private objectInfoCache = new Map<string, ComfyObjectInfo>();
+
+  constructor() {
+    this.state = this.load();
+  }
+
+  private load(): PersistedState {
+    try {
+      if (fs.existsSync(STATE_FILE)) {
+        const raw = fs.readFileSync(STATE_FILE, 'utf-8');
+        const parsed = JSON.parse(raw) as Partial<PersistedState>;
+        if (parsed.instances && parsed.workflows && parsed.workflows.length > 0) {
+          return {
+            instances: parsed.instances,
+            activeInstanceId: parsed.activeInstanceId || parsed.instances[0].id,
+            workflows: parsed.workflows,
+            activeWorkflowId: parsed.activeWorkflowId || parsed.workflows[0].id,
+            jobs: parsed.jobs ?? [],
+            mcpEvents: parsed.mcpEvents ?? [],
+            kernelSettings: { ...DEFAULT_KERNEL_SETTINGS, ...(parsed.kernelSettings ?? {}) },
+          };
+        }
+      }
+    } catch {
+      // Fall through to defaults
+    }
+
+    return {
+      instances: DEFAULT_INSTANCES,
+      activeInstanceId: DEFAULT_INSTANCES[0].id,
+      workflows: JSON.parse(JSON.stringify(PRESET_WORKFLOWS)),
+      activeWorkflowId: PRESET_WORKFLOWS[0].id,
+      jobs: [],
+      mcpEvents: [],
+      kernelSettings: { ...DEFAULT_KERNEL_SETTINGS },
+    };
+  }
+
+  save(): void {
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(STATE_FILE, JSON.stringify(this.state, null, 2), 'utf-8');
+    } catch (err) {
+      console.error('[store] Failed to persist state:', err);
+    }
+  }
+
+  getState(): PersistedState {
+    return this.state;
+  }
+
+  getActiveInstance(): ComfyInstance {
+    return (
+      this.state.instances.find((i) => i.id === this.state.activeInstanceId) ??
+      this.state.instances[0]
+    );
+  }
+
+  setActiveInstance(id: string): ComfyInstance | undefined {
+    const found = this.state.instances.find((i) => i.id === id);
+    if (!found) return undefined;
+    this.state.activeInstanceId = id;
+    this.save();
+    return found;
+  }
+
+  upsertInstance(instance: ComfyInstance): ComfyInstance {
+    const idx = this.state.instances.findIndex((i) => i.id === instance.id);
+    if (idx >= 0) {
+      this.state.instances[idx] = { ...this.state.instances[idx], ...instance };
+    } else {
+      this.state.instances.push(instance);
+    }
+    this.save();
+    return instance;
+  }
+
+  deleteInstance(id: string): boolean {
+    if (this.state.instances.length <= 1) return false;
+    const before = this.state.instances.length;
+    this.state.instances = this.state.instances.filter((i) => i.id !== id);
+    if (this.state.activeInstanceId === id) {
+      this.state.activeInstanceId = this.state.instances[0].id;
+    }
+    this.save();
+    return this.state.instances.length < before;
+  }
+
+  getActiveWorkflow(): WorkflowRecord {
+    return (
+      this.state.workflows.find((w) => w.id === this.state.activeWorkflowId) ??
+      this.state.workflows[0]
+    );
+  }
+
+  setActiveWorkflow(id: string): WorkflowRecord | undefined {
+    const found = this.state.workflows.find((w) => w.id === id);
+    if (!found) return undefined;
+    this.state.activeWorkflowId = id;
+    this.save();
+    return found;
+  }
+
+  upsertWorkflow(wf: WorkflowRecord): WorkflowRecord {
+    const idx = this.state.workflows.findIndex((w) => w.id === wf.id);
+    if (idx >= 0) {
+      this.state.workflows[idx] = wf;
+    } else {
+      this.state.workflows.unshift(wf);
+    }
+    this.save();
+    return wf;
+  }
+
+  deleteWorkflow(id: string): boolean {
+    if (this.state.workflows.length <= 1) return false;
+    const before = this.state.workflows.length;
+    this.state.workflows = this.state.workflows.filter((w) => w.id !== id);
+    if (this.state.activeWorkflowId === id) {
+      this.state.activeWorkflowId = this.state.workflows[0].id;
+    }
+    this.save();
+    return this.state.workflows.length < before;
+  }
+
+  addJob(job: ExecutionJob): void {
+    this.state.jobs.unshift(job);
+    if (this.state.jobs.length > 50) {
+      this.state.jobs = this.state.jobs.slice(0, 50);
+    }
+    this.save();
+  }
+
+  updateJob(id: string, patch: Partial<ExecutionJob>): ExecutionJob | undefined {
+    const job = this.state.jobs.find((j) => j.id === id);
+    if (!job) return undefined;
+    Object.assign(job, patch);
+    this.save();
+    return job;
+  }
+
+  deleteJob(id: string): boolean {
+    const before = this.state.jobs.length;
+    this.state.jobs = this.state.jobs.filter((j) => j.id !== id);
+    this.save();
+    return this.state.jobs.length < before;
+  }
+
+  getKernelSettings(): KernelSettings {
+    return this.state.kernelSettings;
+  }
+
+  updateKernelSettings(patch: Partial<KernelSettings>): KernelSettings {
+    this.state.kernelSettings = { ...this.state.kernelSettings, ...patch };
+    this.save();
+    return this.state.kernelSettings;
+  }
+
+  logMcpEvent(event: McpActivityEvent): void {
+    const idx = this.state.mcpEvents.findIndex((e) => e.id === event.id);
+    if (idx >= 0) {
+      this.state.mcpEvents[idx] = event;
+    } else {
+      this.state.mcpEvents.unshift(event);
+      if (this.state.mcpEvents.length > 100) {
+        this.state.mcpEvents = this.state.mcpEvents.slice(0, 100);
+      }
+    }
+    this.save();
+  }
+
+  getObjectInfo(instanceId: string): ComfyObjectInfo | undefined {
+    return this.objectInfoCache.get(instanceId);
+  }
+
+  setObjectInfo(instanceId: string, info: ComfyObjectInfo): void {
+    this.objectInfoCache.set(instanceId, info);
+  }
+}
+
+export const store = new WorkbenchStore();

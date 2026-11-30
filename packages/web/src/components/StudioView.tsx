@@ -1,0 +1,839 @@
+import React, { useMemo, useRef, useState } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import {
+  Play,
+  Square,
+  Upload,
+  Search,
+  ChevronDown,
+  Image as ImageIcon,
+  CheckCircle2,
+  AlertCircle,
+  AlertTriangle,
+  Loader2,
+  ArrowLeftRight,
+  ZoomIn,
+  ZoomOut,
+  Maximize2,
+  Download,
+  PanelRight,
+  Clock,
+  Star,
+  RotateCcw,
+  Trash2,
+  Grid2x2,
+  ExternalLink,
+  SlidersHorizontal,
+} from 'lucide-react';
+import {
+  extractComfyMetadataFromPng,
+  type CompiledWorkflowSchema,
+  type ExecutionJob,
+  type MissingNodeReport,
+  type SemanticGroupId,
+  type WorkflowRecord,
+} from '@langbai/core';
+import { ParamControl } from './ParamControl';
+import { SweepModal } from './SweepModal';
+
+interface StudioViewProps {
+  workflows: WorkflowRecord[];
+  activeWorkflow: WorkflowRecord;
+  compiledSchema: CompiledWorkflowSchema;
+  missingNodes: MissingNodeReport[];
+  jobs: ExecutionJob[];
+  isRunning: boolean;
+  onSelectWorkflow: (id: string) => void;
+  onImportWorkflow: (name: string, json: unknown) => Promise<void>;
+  onUpdateParam: (paramId: string, value: unknown) => void;
+  onBatchUpdateParams: (overrides: Record<string, unknown>) => void;
+  onTogglePin: (paramId: string, pinned: boolean) => void;
+  onRun: (batchCount?: number) => void;
+  onRunSweep: (paramId: string, values: unknown[]) => Promise<void>;
+  onInterrupt: () => void;
+  onFavoriteJob: (id: string, fav: boolean) => Promise<void>;
+  onDeleteJob: (id: string) => Promise<void>;
+  onReuseJob: (id: string) => Promise<void>;
+  onToast: (msg: string) => void;
+}
+
+type StudioMode = 'focus' | 'studio' | 'nodes';
+
+const GROUP_LABELS: Record<SemanticGroupId, string> = {
+  prompt: '提示词与语义引导',
+  models: '模型、LoRA 与约束',
+  canvas: '画布尺寸与参考媒体',
+  sampling: '采样器与随机种子',
+  plugins: '第三方插件节点',
+};
+
+const ASPECT_PRESETS = [
+  { label: '1:1', w: 1024, h: 1024 },
+  { label: '3:4', w: 896, h: 1152 },
+  { label: '4:3', w: 1152, h: 896 },
+  { label: '16:9', w: 1344, h: 768 },
+  { label: '9:16', w: 768, h: 1344 },
+];
+
+export const StudioView: React.FC<StudioViewProps> = ({
+  workflows,
+  activeWorkflow,
+  compiledSchema,
+  missingNodes,
+  jobs,
+  isRunning,
+  onSelectWorkflow,
+  onImportWorkflow,
+  onUpdateParam,
+  onBatchUpdateParams,
+  onTogglePin,
+  onRun,
+  onRunSweep,
+  onInterrupt,
+  onFavoriteJob,
+  onDeleteJob,
+  onReuseJob,
+  onToast,
+}) => {
+  const [mode, setMode] = useState<StudioMode>('focus');
+  const [search, setSearch] = useState('');
+  const [zoom, setZoom] = useState(100);
+  const [batchCount, setBatchCount] = useState(1);
+  const [sweepOpen, setSweepOpen] = useState(false);
+  const [showGallery, setShowGallery] = useState(true);
+  const [galleryFilter, setGalleryFilter] = useState<'all' | 'fav'>('all');
+  const [showMetadata, setShowMetadata] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+
+  // Resizable left inspector width (persisted!)
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('langbai-sidebar-w'));
+    return Number.isFinite(saved) && saved >= 320 && saved <= 560 ? saved : 390;
+  });
+
+  const [openGroups, setOpenGroups] = useState<Record<SemanticGroupId, boolean>>({
+    prompt: true,
+    models: true,
+    canvas: true,
+    sampling: true,
+    plugins: false,
+  });
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const toggleGroup = (g: SemanticGroupId) => {
+    setOpenGroups((prev) => ({ ...prev, [g]: !prev[g] }));
+  };
+
+  const handleImportFile = async (file: File) => {
+    try {
+      if (file.name.toLowerCase().endsWith('.png')) {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const meta = extractComfyMetadataFromPng(buf);
+        const raw = meta.prompt || meta.workflow;
+        if (!raw) {
+          onToast('该 PNG 图像中未包含 ComfyUI 工作流元数据');
+          return;
+        }
+        await onImportWorkflow(file.name.replace(/\.png$/i, ''), raw);
+        return;
+      }
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      await onImportWorkflow(file.name.replace(/\.json$/i, ''), parsed);
+    } catch (err) {
+      onToast(`解析工作流失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleFileInput = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) await handleImportFile(file);
+    e.target.value = '';
+  };
+
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sidebarWidth;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(320, Math.min(560, startW + (ev.clientX - startX)));
+      setSidebarWidth(next);
+      localStorage.setItem('langbai-sidebar-w', String(next));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const widthParam = compiledSchema.groups.canvas.find((p) => p.inputKey.toLowerCase() === 'width');
+  const heightParam = compiledSchema.groups.canvas.find((p) => p.inputKey.toLowerCase() === 'height');
+  const allParams = useMemo(() => Object.values(compiledSchema.groups).flat(), [compiledSchema]);
+
+  const filteredJobs = useMemo(
+    () => (galleryFilter === 'fav' ? jobs.filter((j) => j.favorite) : jobs),
+    [jobs, galleryFilter]
+  );
+
+  const activeJob = useMemo(() => {
+    if (selectedJobId) {
+      const found = jobs.find((j) => j.id === selectedJobId);
+      if (found) return found;
+    }
+    return jobs[0] ?? null;
+  }, [jobs, selectedJobId]);
+
+  const filterText = search.trim().toLowerCase();
+
+  return (
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragOver(true);
+      }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragOver(false);
+        const file = e.dataTransfer.files?.[0];
+        if (file) void handleImportFile(file);
+      }}
+      className="relative flex flex-col lg:flex-row h-[calc(100vh-48px)] -m-4 sm:-m-6"
+    >
+      {/* Drag-and-Drop Overlay for .json and ComfyUI .png */}
+      {dragOver && (
+        <div className="pointer-events-none absolute inset-0 z-50 bg-blue-600/15 border-2 border-dashed border-blue-500 flex items-center justify-center backdrop-blur-[2px]">
+          <div className="studio-card px-6 py-4 text-sm font-semibold shadow-2xl">
+            松开鼠标即可导入 ComfyUI 工作流（支持 .json 或带工作流的 .png 原图）
+          </div>
+        </div>
+      )}
+
+      {/* LEFT PARAMETER INSPECTOR (Resizable!) */}
+      <aside
+        style={{ width: undefined }}
+        className="w-full lg:w-[var(--sb-w)] border-r bg-white dark:bg-obsidian-900 flex flex-col shrink-0 min-h-0"
+      >
+        <style>{`@media (min-width: 1024px) { :root { --sb-w: ${sidebarWidth}px; } }`}</style>
+
+        {/* Workflow Selector + Import */}
+        <div className="p-3 border-b space-y-2.5">
+          <div className="flex items-center gap-2">
+            <select
+              value={activeWorkflow.id}
+              onChange={(e) => onSelectWorkflow(e.target.value)}
+              className="flex-1 min-w-0 rounded-md border border-zinc-300 dark:border-obsidian-700 bg-zinc-50 dark:bg-obsidian-850 px-2.5 py-1.5 text-xs font-medium text-zinc-900 dark:text-[#F3F4F6] focus:border-blue-500 focus:outline-none cursor-pointer"
+            >
+              {workflows.map((wf) => (
+                <option key={wf.id} value={wf.id}>
+                  {wf.name}
+                </option>
+              ))}
+            </select>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,.png,application/json,image/png"
+              onChange={handleFileInput}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="btn-secondary rounded-md px-2.5 py-1.5 text-xs font-medium inline-flex items-center gap-1.5 shrink-0"
+              title="导入 ComfyUI 工作流 (.json 或带元数据的 .png)"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              导入
+            </button>
+          </div>
+
+          {/* Missing Custom Nodes Pre-flight Banner */}
+          {missingNodes.length > 0 && (
+            <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 space-y-1.5 text-xs">
+              <div className="flex items-center gap-1.5 font-semibold text-amber-600 dark:text-amber-300">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                检测到 {missingNodes.length} 个缺失插件节点
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {missingNodes.map((m) => (
+                  <a
+                    key={m.classType}
+                    href={m.githubSearchUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-mono text-amber-700 dark:text-amber-200 hover:underline"
+                  >
+                    {m.classType}
+                    <ExternalLink className="w-2.5 h-2.5" />
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Segmented Mode Control */}
+          <div className="grid grid-cols-3 rounded-md bg-zinc-100 dark:bg-obsidian-950 p-1 border border-zinc-200 dark:border-obsidian-700">
+            {(
+              [
+                { id: 'focus', label: `常用 (${compiledSchema.pinnedParams.length})` },
+                { id: 'studio', label: '全部分组' },
+                { id: 'nodes', label: `节点 (${compiledSchema.totalNodes})` },
+              ] as const
+            ).map((tab) => {
+              const active = mode === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setMode(tab.id)}
+                  className={`relative rounded py-1 text-xs font-medium transition-colors ${
+                    active
+                      ? 'text-zinc-950 dark:text-white'
+                      : 'text-zinc-600 dark:text-[#B4B8C4] hover:text-zinc-900 dark:hover:text-white'
+                  }`}
+                >
+                  {active && (
+                    <motion.div
+                      layoutId="inspector-mode-pill"
+                      transition={{ type: 'spring', stiffness: 480, damping: 36 }}
+                      className="absolute inset-0 rounded bg-white dark:bg-obsidian-800 shadow-sm border border-zinc-300/80 dark:border-obsidian-700"
+                    />
+                  )}
+                  <span className="relative z-10">{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Scrollable Parameter List */}
+        <div className="flex-1 overflow-y-auto px-4 py-2">
+          {mode === 'focus' && widthParam && heightParam && (
+            <div className="py-2.5 border-b border-zinc-200 dark:border-obsidian-700/70 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-zinc-900 dark:text-[#ECEFF5]">快捷分辨率比例</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onBatchUpdateParams({
+                      [widthParam.id]: heightParam.value,
+                      [heightParam.id]: widthParam.value,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 text-[11px] text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  <ArrowLeftRight className="w-3 h-3" />
+                  互换宽高 ({String(widthParam.value)}×{String(heightParam.value)})
+                </button>
+              </div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {ASPECT_PRESETS.map((preset) => {
+                  const selected =
+                    Number(widthParam.value) === preset.w && Number(heightParam.value) === preset.h;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() =>
+                        onBatchUpdateParams({
+                          [widthParam.id]: preset.w,
+                          [heightParam.id]: preset.h,
+                        })
+                      }
+                      className={`rounded-md py-1 text-xs font-mono transition-colors border ${
+                        selected
+                          ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-300 font-semibold'
+                          : 'border-zinc-300 dark:border-obsidian-700 bg-zinc-50 dark:bg-obsidian-850 text-zinc-700 dark:text-[#D5D9E4] hover:bg-zinc-100 dark:hover:bg-obsidian-800'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {mode !== 'focus' && (
+            <div className="relative my-2.5">
+              <Search className="w-3.5 h-3.5 text-zinc-500 dark:text-[#9AA1B2] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="搜索任意核心参数或第三方插件节点..."
+                className="w-full rounded-md border border-zinc-300 dark:border-obsidian-700 bg-zinc-50 dark:bg-obsidian-850 pl-9 pr-3 py-1.5 text-xs text-zinc-900 dark:text-[#F3F4F6] placeholder:text-zinc-400 dark:placeholder:text-[#808799] focus:border-blue-500 focus:outline-none"
+              />
+            </div>
+          )}
+
+          {mode === 'focus' && (
+            <div>
+              {compiledSchema.pinnedParams.map((param) => (
+                <ParamControl
+                  key={param.id}
+                  param={param}
+                  onChange={onUpdateParam}
+                  onTogglePin={onTogglePin}
+                />
+              ))}
+            </div>
+          )}
+
+          {mode === 'studio' && (
+            <div className="divide-y divide-zinc-200 dark:divide-obsidian-700/70">
+              {(Object.keys(GROUP_LABELS) as SemanticGroupId[]).map((groupId) => {
+                const rawParams = compiledSchema.groups[groupId] ?? [];
+                const params = filterText
+                  ? rawParams.filter(
+                      (p) =>
+                        p.label.toLowerCase().includes(filterText) ||
+                        p.nodeTitle.toLowerCase().includes(filterText) ||
+                        p.pluginPack.toLowerCase().includes(filterText)
+                    )
+                  : rawParams;
+                if (params.length === 0) return null;
+                const isOpen = filterText ? true : openGroups[groupId];
+
+                return (
+                  <div key={groupId} className="py-1">
+                    <button
+                      type="button"
+                      onClick={() => toggleGroup(groupId)}
+                      className="w-full flex items-center justify-between py-2.5 text-xs font-semibold text-zinc-900 dark:text-[#F3F4F6]"
+                    >
+                      <span>{GROUP_LABELS[groupId]}</span>
+                      <span className="flex items-center gap-1.5 text-xs font-mono text-zinc-500 dark:text-[#B4B8C4]">
+                        {params.length}
+                        <ChevronDown
+                          className={`w-4 h-4 transition-transform ${isOpen ? 'rotate-180' : ''}`}
+                        />
+                      </span>
+                    </button>
+
+                    <AnimatePresence initial={false}>
+                      {isOpen && (
+                        <motion.div
+                          initial={{ height: 0, opacity: 0 }}
+                          animate={{ height: 'auto', opacity: 1 }}
+                          exit={{ height: 0, opacity: 0 }}
+                          transition={{ duration: 0.14 }}
+                          className="overflow-hidden pl-1"
+                        >
+                          {params.map((p) => (
+                            <ParamControl
+                              key={p.id}
+                              param={p}
+                              onChange={onUpdateParam}
+                              onTogglePin={onTogglePin}
+                              showNodeBadge
+                            />
+                          ))}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {mode === 'nodes' && (
+            <div className="space-y-3 py-2">
+              {compiledSchema.nodes
+                .filter((n) => {
+                  if (!filterText) return true;
+                  return (
+                    n.title.toLowerCase().includes(filterText) ||
+                    n.classType.toLowerCase().includes(filterText) ||
+                    n.pluginPack.toLowerCase().includes(filterText)
+                  );
+                })
+                .map((node) => (
+                  <div
+                    key={node.nodeId}
+                    className="rounded-lg border border-zinc-300 dark:border-obsidian-700 bg-zinc-50 dark:bg-obsidian-850/60 p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-200 dark:border-obsidian-700">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400 font-semibold">
+                          #{node.nodeId}
+                        </span>
+                        <span className="text-xs font-semibold truncate">{node.title}</span>
+                      </div>
+                      <span className="rounded bg-zinc-200 dark:bg-obsidian-800 px-1.5 py-0.5 text-[11px] font-mono text-zinc-700 dark:text-[#C2C7D4] shrink-0">
+                        {node.pluginPack}
+                      </span>
+                    </div>
+                    {node.params.map((p) => (
+                      <ParamControl
+                        key={p.id}
+                        param={p}
+                        onChange={onUpdateParam}
+                        onTogglePin={onTogglePin}
+                      />
+                    ))}
+                  </div>
+                ))}
+            </div>
+          )}
+        </div>
+
+        {/* Docked Run Footer with Batch Count + Sweep Trigger */}
+        <div className="p-3 border-t bg-zinc-50 dark:bg-obsidian-950 space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-1">
+              <span className="text-zinc-500 dark:text-[#9AA1B2] mr-1">批次</span>
+              {[1, 2, 4, 8].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => setBatchCount(n)}
+                  className={`rounded px-2 py-0.5 font-mono text-xs border transition-colors ${
+                    batchCount === n
+                      ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-300 font-semibold'
+                      : 'border-zinc-300 dark:border-obsidian-700 text-zinc-600 dark:text-[#B4B8C4]'
+                  }`}
+                >
+                  ×{n}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setSweepOpen(true)}
+              className="btn-secondary rounded px-2 py-0.5 text-xs inline-flex items-center gap-1"
+              title="对单个参数多组数值批量对比出图"
+            >
+              <Grid2x2 className="w-3 h-3" />
+              参数对比
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {isRunning && (
+              <button
+                onClick={onInterrupt}
+                className="rounded-md border border-rose-500/40 bg-rose-500/15 px-3 py-2 text-xs font-semibold text-rose-500 hover:bg-rose-500 hover:text-white transition-colors"
+                title="中断当前渲染"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+              </button>
+            )}
+            <motion.button
+              whileTap={{ scale: 0.98 }}
+              onClick={() => onRun(batchCount)}
+              disabled={isRunning}
+              className="btn-primary flex-1 rounded-md py-2.5 text-xs font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-50 shadow-sm"
+            >
+              {isRunning ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  {activeJob?.currentNodeTitle
+                    ? `${activeJob.currentNodeTitle}${activeJob.maxSteps ? ` · ${activeJob.currentStep}/${activeJob.maxSteps}` : ''}`
+                    : '正在渲染...'}
+                </>
+              ) : (
+                <>
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  运行工作流 {batchCount > 1 ? `(连续 ${batchCount} 张)` : ''}
+                </>
+              )}
+            </motion.button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Draggable Split Resize Handle */}
+      <div
+        onMouseDown={startResize}
+        title="左右拖拽调整侧栏宽度"
+        className="hidden lg:block w-1 cursor-col-resize bg-transparent hover:bg-blue-500/60 transition-colors shrink-0"
+      />
+
+      {/* CENTER CANVAS VIEWPORT */}
+      <section className="flex-1 flex flex-col min-w-0 bg-[#ECEEF2] dark:bg-obsidian-950">
+        {/* Canvas Toolbar */}
+        <div className="h-11 border-b bg-white dark:bg-obsidian-900 px-4 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2 text-xs text-zinc-700 dark:text-[#D5D9E4] min-w-0">
+            <span className="font-medium truncate">{activeWorkflow.name}</span>
+            <span className="text-zinc-400 dark:text-obsidian-700">|</span>
+            <span className="font-mono text-[11px] text-zinc-500 dark:text-[#9AA1B2] shrink-0">
+              {compiledSchema.totalNodes} 节点 · {compiledSchema.totalExposedParams} 参数
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button type="button" onClick={() => setZoom((z) => Math.max(25, z - 25))} className="btn-secondary rounded p-1.5" title="缩小">
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <span className="w-11 text-center font-mono text-xs text-zinc-700 dark:text-[#D5D9E4]">
+              {zoom}%
+            </span>
+            <button type="button" onClick={() => setZoom((z) => Math.min(200, z + 25))} className="btn-secondary rounded p-1.5" title="放大">
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            <button type="button" onClick={() => setZoom(100)} className="btn-secondary rounded p-1.5" title="适应窗口">
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+
+            {activeJob && (
+              <button
+                type="button"
+                onClick={() => setShowMetadata((v) => !v)}
+                className={`rounded border px-2 py-1 text-xs inline-flex items-center gap-1 ml-1 ${
+                  showMetadata
+                    ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-300'
+                    : 'btn-secondary'
+                }`}
+              >
+                <SlidersHorizontal className="w-3 h-3" />
+                参数详情
+              </button>
+            )}
+
+            {activeJob?.outputs?.[0] && (
+              <a
+                href={activeJob.outputs[0].url}
+                download={activeJob.outputs[0].filename}
+                className="btn-secondary rounded px-2.5 py-1 text-xs inline-flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                保存
+              </a>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowGallery((v) => !v)}
+              className={`rounded border p-1.5 ml-1 transition-colors ${
+                showGallery
+                  ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-400'
+                  : 'btn-secondary'
+              }`}
+              title="切换右侧历史与队列"
+            >
+              <PanelRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Viewport Body */}
+        <div className="flex-1 flex min-h-0">
+          <div className="flex-1 flex flex-col items-center justify-center p-6 overflow-auto relative">
+            {activeJob && activeJob.outputs.length > 0 ? (
+              <div className="flex flex-col items-center gap-3">
+                <motion.img
+                  key={activeJob.outputs[0].url}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  style={{ transform: `scale(${zoom / 100})` }}
+                  src={activeJob.outputs[0].url}
+                  alt={activeJob.outputs[0].filename}
+                  className="max-h-[calc(100vh-200px)] rounded border border-zinc-300 dark:border-obsidian-700 shadow-xl object-contain transition-transform"
+                />
+                <div className="flex items-center gap-3 text-xs font-mono text-zinc-600 dark:text-[#B4B8C4]">
+                  <span>{activeJob.outputs[0].filename}</span>
+                  {activeJob.durationMs && <span>耗时 {(activeJob.durationMs / 1000).toFixed(1)}s</span>}
+                  {activeJob.sweepLabel && (
+                    <span className="rounded bg-blue-500/15 text-blue-500 px-1.5 py-0.5">
+                      {activeJob.sweepLabel}
+                    </span>
+                  )}
+                </div>
+              </div>
+            ) : activeJob && activeJob.status === 'failed' ? (
+              <div className="max-w-md studio-card p-6 text-center space-y-2.5">
+                <AlertCircle className="w-6 h-6 text-rose-500 mx-auto" />
+                <div className="text-sm font-semibold">渲染未完成</div>
+                <p className="text-xs text-zinc-600 dark:text-[#C2C7D4] leading-relaxed">
+                  {activeJob.error}
+                </p>
+              </div>
+            ) : (
+              <div className="text-center space-y-2 select-none">
+                <div className="mx-auto h-12 w-12 rounded-xl border border-zinc-300 dark:border-obsidian-700 bg-white dark:bg-obsidian-900 flex items-center justify-center">
+                  <ImageIcon className="w-6 h-6 text-zinc-500 dark:text-[#9AA1B2]" />
+                </div>
+                <div className="text-sm font-medium text-zinc-700 dark:text-[#D5D9E4]">画布已就绪</div>
+                <div className="text-xs text-zinc-500 dark:text-[#9AA1B2]">
+                  调整参数点击「运行工作流」，或直接将 ComfyUI 的 .json / .png 原图拖入窗口
+                </div>
+              </div>
+            )}
+
+            {/* Generation Metadata Floating Drawer */}
+            {showMetadata && activeJob && activeJob.paramsSummary && (
+              <div className="absolute bottom-4 left-4 right-4 max-w-2xl mx-auto studio-card p-4 shadow-2xl space-y-2.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold">生成参数快照 ({activeJob.workflowName})</span>
+                  <button
+                    type="button"
+                    onClick={() => void onReuseJob(activeJob.id)}
+                    className="btn-primary rounded px-2.5 py-1 text-xs inline-flex items-center gap-1"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    一键复用全部参数
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2 max-h-36 overflow-y-auto">
+                  {activeJob.paramsSummary.map((p) => (
+                    <div key={p.id} className="rounded bg-zinc-100 dark:bg-obsidian-850 px-2.5 py-1.5">
+                      <div className="text-[10px] text-zinc-500 dark:text-[#9AA1B2]">{p.label}</div>
+                      <div className="font-mono text-xs truncate">{p.value}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {activeJob && (activeJob.status === 'running' || activeJob.status === 'queued') && (
+              <div className="absolute bottom-0 inset-x-0 h-1 bg-zinc-300 dark:bg-obsidian-700">
+                <motion.div
+                  animate={{ width: `${activeJob.progress}%` }}
+                  className="h-full bg-[#3B82F6]"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* RIGHT LIGHTROOM-STYLE GALLERY & QUEUE LIST */}
+          {showGallery && (
+            <aside className="w-72 border-l bg-white dark:bg-obsidian-900 flex flex-col shrink-0">
+              <div className="px-3.5 py-2.5 border-b flex items-center justify-between">
+                <span className="text-xs font-semibold text-zinc-900 dark:text-[#F3F4F6]">
+                  图库与队列 ({filteredJobs.length})
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setGalleryFilter('all')}
+                    className={`rounded px-2 py-0.5 text-[11px] ${
+                      galleryFilter === 'all'
+                        ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300 font-medium'
+                        : 'text-zinc-500 dark:text-[#9AA1B2]'
+                    }`}
+                  >
+                    全部
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGalleryFilter('fav')}
+                    className={`rounded px-2 py-0.5 text-[11px] ${
+                      galleryFilter === 'fav'
+                        ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300 font-medium'
+                        : 'text-zinc-500 dark:text-[#9AA1B2]'
+                    }`}
+                  >
+                    收藏
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto divide-y divide-zinc-200 dark:divide-obsidian-700/70">
+                {filteredJobs.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-zinc-500 dark:text-[#9AA1B2] space-y-1.5">
+                    <Clock className="w-5 h-5 mx-auto opacity-60" />
+                    <div>{galleryFilter === 'fav' ? '暂无收藏项' : '暂无生成记录'}</div>
+                  </div>
+                ) : (
+                  filteredJobs.map((job) => (
+                    <div
+                      key={job.id}
+                      onClick={() => setSelectedJobId(job.id)}
+                      className={`p-3 cursor-pointer flex items-start gap-2.5 transition-colors ${
+                        activeJob?.id === job.id
+                          ? 'bg-blue-500/10 border-l-2 border-l-blue-500'
+                          : 'hover:bg-zinc-50 dark:hover:bg-obsidian-850'
+                      }`}
+                    >
+                      {job.outputs[0] ? (
+                        <img
+                          src={job.outputs[0].url}
+                          alt=""
+                          className="w-11 h-11 rounded object-cover border shrink-0"
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded border bg-zinc-100 dark:bg-obsidian-850 flex items-center justify-center shrink-0">
+                          {job.status === 'completed' ? (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                          ) : job.status === 'failed' ? (
+                            <AlertCircle className="w-4 h-4 text-rose-500" />
+                          ) : (
+                            <Loader2 className="w-4 h-4 text-blue-500 animate-spin" />
+                          )}
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="text-xs font-medium text-zinc-900 dark:text-[#F3F4F6] truncate">
+                          {job.workflowName}
+                        </div>
+                        <div className="text-[11px] font-mono text-zinc-500 dark:text-[#9AA1B2] flex items-center gap-1.5">
+                          <span>{new Date(job.startedAt).toLocaleTimeString()}</span>
+                          {job.sweepLabel && (
+                            <span className="truncate text-blue-500">{job.sweepLabel}</span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onFavoriteJob(job.id, !job.favorite);
+                            }}
+                            className={`p-1 rounded hover:bg-zinc-200 dark:hover:bg-obsidian-800 ${
+                              job.favorite ? 'text-amber-400' : 'text-zinc-400'
+                            }`}
+                            title="收藏"
+                          >
+                            <Star className={`w-3 h-3 ${job.favorite ? 'fill-current' : ''}`} />
+                          </button>
+                          {job.promptSnapshot && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void onReuseJob(job.id);
+                              }}
+                              className="p-1 rounded text-zinc-400 hover:text-blue-500 hover:bg-zinc-200 dark:hover:bg-obsidian-800"
+                              title="复用此图参数"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onDeleteJob(job.id);
+                            }}
+                            className="p-1 rounded text-zinc-400 hover:text-rose-500 hover:bg-zinc-200 dark:hover:bg-obsidian-800"
+                            title="删除记录"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </aside>
+          )}
+        </div>
+      </section>
+
+      <SweepModal
+        open={sweepOpen}
+        params={allParams}
+        onClose={() => setSweepOpen(false)}
+        onRunSweep={onRunSweep}
+      />
+    </div>
+  );
+};

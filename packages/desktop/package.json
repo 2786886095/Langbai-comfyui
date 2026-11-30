@@ -1,0 +1,43 @@
+{
+  "name": "@langbai/desktop",
+  "version": "1.0.0",
+  "private": true,
+  "author": "Langbai",
+  "description": "Langbai ComfyUI Workbench Desktop Application (.exe)",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/prepare-bundle.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "electron .",
+    "dist:win": "npm run build && electron-builder --win portable --x64"
+  },
+  "build": {
+    "appId": "com.langbai.comfyui.workbench",
+    "productName": "Langbai ComfyUI Workbench",
+    "electronVersion": "33.3.1",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "bundled/**/*",
+      "package.json"
+    ],
+    "asar": false,
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "Langbai-ComfyUI-Workbench-${version}-x64.exe",
+      "signAndEditExecutable": false
+    }
+  },
+  "devDependencies": {
+    "electron": "33.3.1",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.24.2"
+  }
+}

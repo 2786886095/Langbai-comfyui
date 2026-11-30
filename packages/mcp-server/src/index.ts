@@ -1,0 +1,346 @@
+#!/usr/bin/env node
+import crypto from 'node:crypto';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
+
+const SERVER_URL = (process.env.LANGBAI_SERVER_URL || 'http://127.0.0.1:3900').replace(/\/+$/, '');
+
+async function apiRequest<T = unknown>(
+  pathname: string,
+  init?: RequestInit
+): Promise<T> {
+  const res = await fetch(`${SERVER_URL}${pathname}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers || {}),
+    },
+  });
+  const text = await res.text();
+  let parsed: unknown;
+  try {
+    parsed = text ? JSON.parse(text) : {};
+  } catch {
+    parsed = { raw: text };
+  }
+  if (!res.ok) {
+    throw new Error(
+      `Workbench API error (${res.status}): ${typeof parsed === 'object' ? JSON.stringify(parsed) : text}`
+    );
+  }
+  return parsed as T;
+}
+
+async function emitActivity(
+  id: string,
+  toolName: string,
+  argsSummary: string,
+  status: 'running' | 'success' | 'error',
+  startedAt: number,
+  resultSummary?: string
+): Promise<void> {
+  try {
+    await fetch(`${SERVER_URL}/api/mcp/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id,
+        timestamp: startedAt,
+        toolName,
+        argsSummary,
+        status,
+        durationMs: Date.now() - startedAt,
+        resultSummary,
+      }),
+    });
+  } catch {
+    // Non-fatal if workbench UI isn't reachable
+  }
+}
+
+async function trackedTool<T>(
+  toolName: string,
+  args: unknown,
+  handler: () => Promise<T>
+) {
+  const id = `mcp-${crypto.randomUUID().slice(0, 8)}`;
+  const startedAt = Date.now();
+  const argsSummary = JSON.stringify(args ?? {}).slice(0, 140);
+  await emitActivity(id, toolName, argsSummary, 'running', startedAt);
+  try {
+    const result = await handler();
+    const summary = JSON.stringify(result).slice(0, 180);
+    await emitActivity(id, toolName, argsSummary, 'success', startedAt, summary);
+    return {
+      content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await emitActivity(id, toolName, argsSummary, 'error', startedAt, msg);
+    return {
+      isError: true,
+      content: [{ type: 'text' as const, text: `Error: ${msg}` }],
+    };
+  }
+}
+
+const server = new McpServer({
+  name: 'langbai-comfyui-workbench',
+  version: '1.0.0',
+});
+
+// 1. Full workbench state snapshot
+server.tool(
+  'get_workbench_state',
+  'Inspect the entire Langbai ComfyUI Workbench state: active instance, active workflow, compiled parameters (including custom nodes), live hardware telemetry, Colab credits/downloads, and recent jobs.',
+  {},
+  async () =>
+    trackedTool('get_workbench_state', {}, async () => {
+      return await apiRequest('/api/state');
+    })
+);
+
+// 2. List workflows
+server.tool(
+  'list_workflows',
+  'List all ComfyUI workflows registered in the workbench along with the currently active workflow ID.',
+  {},
+  async () =>
+    trackedTool('list_workflows', {}, async () => {
+      return await apiRequest('/api/workflows');
+    })
+);
+
+// 3. Switch active workflow
+server.tool(
+  'switch_workflow',
+  'Switch the workbench active workflow by workflowId. Returns the newly compiled semantic parameter schema.',
+  {
+    workflowId: z.string().describe('Target workflow ID to activate'),
+  },
+  async ({ workflowId }) =>
+    trackedTool('switch_workflow', { workflowId }, async () => {
+      return await apiRequest(`/api/workflows/${encodeURIComponent(workflowId)}/activate`, {
+        method: 'POST',
+      });
+    })
+);
+
+// 4. Import any ComfyUI workflow JSON
+server.tool(
+  'import_workflow',
+  'Import any ComfyUI workflow JSON (API prompt format or standard ComfyUI UI graph format) into the workbench, automatically compiling all core and third-party custom nodes.',
+  {
+    name: z.string().describe('Workflow display name'),
+    description: z.string().optional().describe('Optional workflow description'),
+    tags: z.array(z.string()).optional().describe('Optional tags'),
+    json: z.record(z.any()).describe('Raw ComfyUI workflow JSON object'),
+  },
+  async (args) =>
+    trackedTool('import_workflow', { name: args.name }, async () => {
+      return await apiRequest('/api/workflows/import', {
+        method: 'POST',
+        body: JSON.stringify(args),
+      });
+    })
+);
+
+// 5. Update active workflow parameters (live synced to UI)
+server.tool(
+  'update_workflow_params',
+  'Modify one or more parameters on the user\'s current active workflow. Accepts either friendly semantic names (prompt, negative, steps, cfg, seed, width, height, denoise) or exact `nodeId.inputKey` paths for any custom node. Changes sync live to the UI.',
+  {
+    overrides: z
+      .record(z.any())
+      .describe('Key-value map of parameter overrides, e.g. {"prompt": "cyberpunk cat", "steps": 28, "40.detail_amount": 0.4}'),
+  },
+  async ({ overrides }) =>
+    trackedTool('update_workflow_params', { overrides }, async () => {
+      return await apiRequest('/api/workflows/active/params', {
+        method: 'PATCH',
+        body: JSON.stringify({ overrides }),
+      });
+    })
+);
+
+// 6. Run active workflow (defaults to user's current active workflow params!)
+server.tool(
+  'run_workflow',
+  'Execute the user\'s currently active ComfyUI workflow. All unspecified parameters AUTOMATICALLY default to the user\'s current workflow values. Optional one-shot overrides can be supplied without permanently overwriting the workflow.',
+  {
+    overrides: z
+      .record(z.any())
+      .optional()
+      .describe('Optional one-shot parameter overrides (e.g. {"prompt": "...", "seed": 12345}). Omit to use exact current workflow parameters.'),
+    waitForCompletion: z
+      .boolean()
+      .optional()
+      .default(true)
+      .describe('Whether to poll until generation finishes and return output URLs.'),
+  },
+  async ({ overrides, waitForCompletion }) =>
+    trackedTool('run_workflow', { overrides, waitForCompletion }, async () => {
+      const res = await apiRequest<{ job: { id: string; status: string; outputs?: unknown[]; error?: string } }>('/api/execute', {
+        method: 'POST',
+        body: JSON.stringify({ overrides, triggeredBy: 'mcp-agent' }),
+      });
+
+      if (!waitForCompletion) return res;
+
+      const jobId = res.job.id;
+      for (let i = 0; i < 120; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        const { jobs } = await apiRequest<{ jobs: Array<{ id: string; status: string }> }>('/api/jobs');
+        const current = jobs.find((j) => j.id === jobId);
+        if (current && (current.status === 'completed' || current.status === 'failed' || current.status === 'interrupted')) {
+          return { job: current };
+        }
+      }
+      return { job: res.job, note: 'Still running after 4 minutes; check get_workbench_state.' };
+    })
+);
+
+// 7. Queue control
+server.tool(
+  'control_queue',
+  'Interrupt the currently running ComfyUI generation or clear the pending queue.',
+  {
+    action: z.enum(['interrupt', 'clear']).describe('Queue control action'),
+  },
+  async ({ action }) =>
+    trackedTool('control_queue', { action }, async () => {
+      const endpoint = action === 'interrupt' ? '/api/execute/interrupt' : '/api/execute/clear';
+      return await apiRequest(endpoint, { method: 'POST' });
+    })
+);
+
+// 8. Search installed core & third-party custom nodes
+server.tool(
+  'search_installed_nodes',
+  'Search /object_info of the connected ComfyUI instance to inspect any installed core or third-party custom node schemas and input specs.',
+  {
+    search: z.string().optional().describe('Keyword filter (node name, plugin pack, or category)'),
+    refresh: z.boolean().optional().default(false).describe('Force refresh /object_info from ComfyUI'),
+  },
+  async ({ search, refresh }) =>
+    trackedTool('search_installed_nodes', { search, refresh }, async () => {
+      const qs = new URLSearchParams();
+      if (search) qs.set('search', search);
+      if (refresh) qs.set('refresh', 'true');
+      return await apiRequest(`/api/nodes?${qs.toString()}`);
+    })
+);
+
+// 9. Manage instances (Local / Remote / Colab)
+server.tool(
+  'manage_instances',
+  'List, activate, probe, or add ComfyUI instances (local-external, local-managed, remote, or colab).',
+  {
+    action: z.enum(['list', 'activate', 'probe', 'add']).describe('Instance management action'),
+    instanceId: z.string().optional().describe('Target instance ID (for activate/probe)'),
+    instance: z
+      .object({
+        name: z.string(),
+        type: z.enum(['local-managed', 'local-external', 'remote', 'colab']),
+        url: z.string(),
+        authHeader: z.string().optional(),
+      })
+      .optional()
+      .describe('New instance definition (for add)'),
+  },
+  async ({ action, instanceId, instance }) =>
+    trackedTool('manage_instances', { action, instanceId }, async () => {
+      if (action === 'list') return await apiRequest('/api/instances');
+      if (action === 'activate' && instanceId) {
+        return await apiRequest(`/api/instances/${encodeURIComponent(instanceId)}/activate`, {
+          method: 'POST',
+        });
+      }
+      if (action === 'probe' && instanceId) {
+        return await apiRequest(`/api/instances/${encodeURIComponent(instanceId)}/probe`, {
+          method: 'POST',
+        });
+      }
+      if (action === 'add' && instance) {
+        return await apiRequest('/api/instances', {
+          method: 'POST',
+          body: JSON.stringify(instance),
+        });
+      }
+      throw new Error('Missing required parameters for manage_instances action.');
+    })
+);
+
+// 10. Local ComfyUI kernel lifecycle & plugin installation
+server.tool(
+  'manage_local_kernel',
+  'Manage the workbench-hosted local ComfyUI installation: check status, install ComfyUI from scratch, update core, update all custom nodes, install a new custom node from Git URL, repair dependencies, or start/stop the local server.',
+  {
+    action: z
+      .enum(['status', 'install', 'update-core', 'update-nodes', 'install-node', 'repair-deps', 'start', 'stop'])
+      .describe('Kernel lifecycle action'),
+    repoUrl: z.string().optional().describe('Git repository URL (required when action is install-node)'),
+  },
+  async ({ action, repoUrl }) =>
+    trackedTool('manage_local_kernel', { action, repoUrl }, async () => {
+      if (action === 'status') return await apiRequest('/api/kernel/status');
+      if (action === 'start') return await apiRequest('/api/kernel/start', { method: 'POST' });
+      if (action === 'stop') return await apiRequest('/api/kernel/stop', { method: 'POST' });
+      return await apiRequest('/api/kernel/task', {
+        method: 'POST',
+        body: JSON.stringify({ action, repoUrl }),
+      });
+    })
+);
+
+// 11. Google Colab dedicated control & billing guard
+server.tool(
+  'manage_colab_runtime',
+  'Inspect Google Colab runtime telemetry (uptime, GPU specs, remaining/consumed credits, burn rate, model download progress), trigger a model download onto Colab, or manually shut down the Colab machine to stop billing.',
+  {
+    instanceId: z.string().describe('Colab instance ID (e.g. inst-colab-a100)'),
+    action: z.enum(['telemetry', 'download-model', 'shutdown']).describe('Colab action'),
+    url: z.string().optional().describe('Model download URL (for download-model)'),
+    targetDir: z.string().optional().default('checkpoints').describe('ComfyUI models subfolder (checkpoints, loras, vae, diffusion_models, controlnet)'),
+    filename: z.string().optional().describe('Optional target filename'),
+  },
+  async ({ instanceId, action, url, targetDir, filename }) =>
+    trackedTool('manage_colab_runtime', { instanceId, action, targetDir }, async () => {
+      if (action === 'telemetry') {
+        return await apiRequest(`/api/colab/${encodeURIComponent(instanceId)}/telemetry`);
+      }
+      if (action === 'download-model') {
+        if (!url) throw new Error('url is required for download-model');
+        return await apiRequest(`/api/colab/${encodeURIComponent(instanceId)}/download`, {
+          method: 'POST',
+          body: JSON.stringify({ url, targetDir, filename }),
+        });
+      }
+      return await apiRequest(`/api/colab/${encodeURIComponent(instanceId)}/shutdown`, {
+        method: 'POST',
+      });
+    })
+);
+
+// 12. Real-time hardware telemetry
+server.tool(
+  'get_system_telemetry',
+  'Read real-time computer hardware status (GPU utilization, VRAM, temperature, power draw, CPU, RAM, Disk, and active ComfyUI device stats).',
+  {},
+  async () =>
+    trackedTool('get_system_telemetry', {}, async () => {
+      const state = await apiRequest<{ telemetry: unknown; colabTelemetry: unknown }>('/api/state');
+      return { telemetry: state.telemetry, colabTelemetry: state.colabTelemetry };
+    })
+);
+
+async function main() {
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}
+
+main().catch((err) => {
+  console.error('[langbai-mcp-server] Fatal error:', err);
+  process.exit(1);
+});

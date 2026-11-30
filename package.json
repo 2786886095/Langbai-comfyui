@@ -1,0 +1,30 @@
+{
+  "name": "langbai-comfyui",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Langbai ComfyUI Workbench — Zero-spaghetti adaptive studio for ComfyUI with local kernel lifecycle, Colab telemetry & billing guard, hardware monitor, and full-privilege MCP Server.",
+  "workspaces": [
+    "packages/core",
+    "packages/server",
+    "packages/mcp-server",
+    "packages/web",
+    "packages/desktop"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n SERVER,WEB -c cyan,magenta \"npm run dev -w @langbai/server\" \"npm run dev -w @langbai/web\"",
+    "dev:desktop": "npm run build && npm run start -w @langbai/desktop",
+    "build": "npm run build -w @langbai/core && npm run build -w @langbai/server && npm run build -w @langbai/mcp-server && npm run build -w @langbai/web && npm run build -w @langbai/desktop",
+    "build:exe": "npm run build && npm run dist:win -w @langbai/desktop",
+    "start": "npm run start -w @langbai/server",
+    "mcp": "npm run start -w @langbai/mcp-server",
+    "typecheck": "npm run typecheck -w @langbai/core && npm run typecheck -w @langbai/server && npm run typecheck -w @langbai/mcp-server && npm run typecheck -w @langbai/web && npm run typecheck -w @langbai/desktop"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.7.3"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "license": "MIT"
+}

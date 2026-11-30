@@ -1,0 +1,15 @@
+node_modules/
+dist/
+build/
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.local
+data/runtime/
+data/comfyui-local/
+data/outputs/
+.vite/
+coverage/
+packages/desktop/bundled/
+packages/desktop/release/

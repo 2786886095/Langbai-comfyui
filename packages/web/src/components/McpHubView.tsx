@@ -1,0 +1,156 @@
+import React, { useState } from 'react';
+import { motion } from 'framer-motion';
+import { Bot, Copy, Check, ShieldCheck, Terminal, Activity, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
+import type { McpActivityEvent } from '@langbai/core';
+
+interface McpHubViewProps {
+  events: McpActivityEvent[];
+  onToast: (msg: string) => void;
+}
+
+const MCP_TOOLS = [
+  { name: 'get_workbench_state', desc: '读取工作台全量状态（当前实例、工作流、参数、硬件、Colab 额度）' },
+  { name: 'run_workflow', desc: '执行当前工作流：未传参数默认 100% 沿用用户当前工作流配置，支持单次覆盖' },
+  { name: 'update_workflow_params', desc: '实时修改当前工作流任意核心或第三方插件参数，界面同步更新' },
+  { name: 'list_workflows / switch_workflow', desc: '列出并切换工作台中的任意工作流' },
+  { name: 'import_workflow', desc: '导入任意 ComfyUI JSON 工作流并自动编译适配' },
+  { name: 'control_queue', desc: '中断当前生成或清空 ComfyUI 队列' },
+  { name: 'search_installed_nodes', desc: '检索 /object_info 查询所有已安装核心与自定义插件节点' },
+  { name: 'manage_instances', desc: '列出、添加、探测或切换本机 / 远程 / Colab 实例' },
+  { name: 'manage_local_kernel', desc: '安装、更新 ComfyUI 内核、批量更新/安装 Git 插件、启停本机服务' },
+  { name: 'manage_colab_runtime', desc: '查询 Colab 实时额度/时长/下载进度、下发模型下载或手动关闭机器停计费' },
+  { name: 'get_system_telemetry', desc: '获取本机及远端实时 GPU/VRAM/CPU/RAM/温度监控' },
+];
+
+export const McpHubView: React.FC<McpHubViewProps> = ({ events, onToast }) => {
+  const [copied, setCopied] = useState(false);
+
+  const mcpConfigJson = JSON.stringify(
+    {
+      mcpServers: {
+        'langbai-comfyui': {
+          command: 'node',
+          args: ['./packages/mcp-server/dist/index.js'],
+          env: {
+            LANGBAI_SERVER_URL: 'http://127.0.0.1:3900',
+          },
+        },
+      },
+    },
+    null,
+    2
+  );
+
+  const copyConfig = async () => {
+    await navigator.clipboard.writeText(mcpConfigJson);
+    setCopied(true);
+    onToast('已复制 MCP 客户端配置 JSON');
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div className="lg:col-span-7 space-y-4">
+        <div className="studio-card p-5 space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="h-9 w-9 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-obsidian-950 flex items-center justify-center">
+                <Bot className="w-4 h-4 text-zinc-700 dark:text-zinc-200" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm font-semibold">全权限 MCP Agent 服务中心</h2>
+                  <span className="inline-flex items-center gap-1 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-1.5 py-0.5 text-[10px] font-mono">
+                    <ShieldCheck className="w-3 h-3" /> Full Privilege
+                  </span>
+                </div>
+                <p className="text-xs text-zinc-500">
+                  允许 Antigravity / Claude Desktop / Cursor 等 AI Agent 执行用户能做的任何操作，默认沿用当前工作流参数。
+                </p>
+              </div>
+            </div>
+
+            <motion.button
+              whileTap={{ scale: 0.96 }}
+              onClick={copyConfig}
+              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium shrink-0"
+            >
+              {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied ? '已复制' : '复制配置'}
+            </motion.button>
+          </div>
+
+          <pre className="rounded-lg border bg-obsidian-950 text-zinc-200 p-3.5 text-xs font-mono overflow-x-auto leading-relaxed">
+            {mcpConfigJson}
+          </pre>
+        </div>
+
+        <div className="studio-card p-5 space-y-3">
+          <div className="flex items-center gap-2 text-xs font-semibold">
+            <Terminal className="w-3.5 h-3.5 text-zinc-400" />
+            已开放的 MCP 工具清单 (12 项全权能力)
+          </div>
+          <div className="divide-y">
+            {MCP_TOOLS.map((t) => (
+              <div key={t.name} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                <code className="text-xs font-mono font-medium text-zinc-900 dark:text-zinc-100">
+                  {t.name}
+                </code>
+                <span className="text-xs text-zinc-500">{t.desc}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="lg:col-span-5 studio-card p-5 flex flex-col gap-3 min-h-[420px]">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 text-xs font-semibold">
+            <Activity className="w-3.5 h-3.5 text-zinc-400" />
+            实时 Agent 调用审计流
+          </div>
+          <span className="text-[11px] font-mono text-zinc-400">{events.length} 次调用</span>
+        </div>
+
+        {events.length === 0 ? (
+          <div className="flex-1 flex flex-col items-center justify-center text-center p-6 space-y-2 text-zinc-400">
+            <Bot className="w-7 h-7 opacity-40" />
+            <div className="text-xs font-medium text-zinc-600 dark:text-zinc-300">等待 AI Agent 接入</div>
+            <p className="text-[11px] max-w-xs leading-relaxed">
+              将左侧 MCP 配置添加到 AI 客户端后，Agent 每次修改参数、生图、安装插件或控制 Colab 时都会在此实时记录。
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2 overflow-y-auto max-h-[560px]">
+            {events.map((ev) => (
+              <motion.div
+                key={ev.id}
+                initial={{ opacity: 0, x: 6 }}
+                animate={{ opacity: 1, x: 0 }}
+                className="rounded-lg border bg-zinc-50/70 dark:bg-obsidian-950/60 p-3 space-y-1"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-mono font-semibold">{ev.toolName}</span>
+                  <div className="flex items-center gap-1.5 text-[10px] font-mono text-zinc-400">
+                    {ev.durationMs !== undefined && <span>{ev.durationMs}ms</span>}
+                    {ev.status === 'success' ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                    ) : ev.status === 'error' ? (
+                      <AlertCircle className="w-3.5 h-3.5 text-rose-500" />
+                    ) : (
+                      <Loader2 className="w-3.5 h-3.5 text-zinc-400 animate-spin" />
+                    )}
+                  </div>
+                </div>
+                <div className="text-[11px] font-mono text-zinc-500 truncate">{ev.argsSummary}</div>
+                {ev.resultSummary && (
+                  <div className="text-[11px] text-zinc-400 truncate">{ev.resultSummary}</div>
+                )}
+              </motion.div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

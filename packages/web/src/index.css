@@ -1,0 +1,57 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    @apply border-zinc-300/80 dark:border-obsidian-700;
+  }
+  body {
+    @apply bg-[#F3F4F6] text-zinc-900 dark:bg-obsidian-950 dark:text-[#F1F3F7];
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.studio-glass {
+  @apply bg-white dark:bg-obsidian-900;
+}
+
+.studio-card {
+  @apply rounded-lg border border-zinc-200 dark:border-obsidian-700 bg-white dark:bg-obsidian-900 shadow-sm dark:shadow-none;
+}
+
+.btn-primary {
+  @apply bg-[#2563EB] text-white hover:bg-[#1D4ED8] active:bg-[#1E40AF] transition-colors;
+}
+
+.btn-secondary {
+  @apply border border-zinc-300 dark:border-obsidian-700 bg-white dark:bg-obsidian-850 text-zinc-800 dark:text-[#E5E8F0] hover:bg-zinc-100 dark:hover:bg-obsidian-800 transition-colors;
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Clear, comfortable scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  @apply rounded-full bg-zinc-300 dark:bg-obsidian-700 hover:bg-zinc-400 dark:hover:bg-[#525A6B];
+}
+
+/* High-visibility precision slider */
+input[type="range"] {
+  @apply appearance-none h-1.5 rounded-full bg-zinc-300 dark:bg-obsidian-700 cursor-pointer;
+}
+input[type="range"]::-webkit-slider-thumb {
+  @apply appearance-none w-3.5 h-3.5 rounded-full bg-[#3B82F6] border-2 border-white dark:border-obsidian-950 shadow transition-transform hover:scale-110;
+}
