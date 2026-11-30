@@ -504,6 +504,104 @@ server.tool(
     })
 );
 
+// 20. Full-privilege unified app & API configuration (UI, sound, translate API, resolution presets, kernel settings, external MCP)
+server.tool(
+  'manage_app_config',
+  'Read or modify ANY workbench setting or API configuration in real time: theme, typography (fontScale/fontWeight/fontFamily/density), animations, autoCompare, completion sound, translation API (provider/baseUrl/apiKey/model), custom resolution presets, ComfyUI kernel settings, and external MCP client servers.',
+  {
+    action: z.enum(['get', 'patch', 'add_resolution', 'delete_resolution', 'save_external_mcp', 'delete_external_mcp']).default('get'),
+    patch: z
+      .object({
+        ui: z.record(z.unknown()).optional(),
+        sound: z.record(z.unknown()).optional(),
+        translateApi: z
+          .object({
+            provider: z.enum(['google', 'openai']).optional(),
+            baseUrl: z.string().optional(),
+            apiKey: z.string().optional(),
+            model: z.string().optional(),
+          })
+          .optional(),
+        kernelSettings: z.record(z.unknown()).optional(),
+      })
+      .optional(),
+    resolution: z.object({ id: z.string().optional(), label: z.string().optional(), w: z.number().optional(), h: z.number().optional() }).optional(),
+    externalMcp: z
+      .object({
+        id: z.string().optional(),
+        name: z.string().optional(),
+        transport: z.enum(['http', 'sse', 'stdio']).optional(),
+        endpoint: z.string().optional(),
+        enabled: z.boolean().optional(),
+      })
+      .optional(),
+  },
+  async (args) =>
+    trackedTool('manage_app_config', { action: args.action }, async () => {
+      if (args.action === 'get') return await apiRequest('/api/config');
+      if (args.action === 'patch') {
+        return await apiRequest('/api/config', { method: 'PATCH', body: JSON.stringify(args.patch || {}) });
+      }
+      if (args.action === 'add_resolution' && args.resolution?.w && args.resolution?.h) {
+        return await apiRequest('/api/config/resolutions', { method: 'POST', body: JSON.stringify(args.resolution) });
+      }
+      if (args.action === 'delete_resolution' && args.resolution?.id) {
+        return await apiRequest(`/api/config/resolutions/${encodeURIComponent(args.resolution.id)}`, { method: 'DELETE' });
+      }
+      if (args.action === 'save_external_mcp' && args.externalMcp?.name && args.externalMcp?.endpoint) {
+        return await apiRequest('/api/mcp/external', { method: 'POST', body: JSON.stringify(args.externalMcp) });
+      }
+      if (args.action === 'delete_external_mcp' && args.externalMcp?.id) {
+        return await apiRequest(`/api/mcp/external/${encodeURIComponent(args.externalMcp.id)}`, { method: 'DELETE' });
+      }
+      throw new Error('Invalid manage_app_config arguments');
+    })
+);
+
+// 21. Manage offline 510k multilingual Danbooru tag packs
+server.tool(
+  'manage_tag_packs',
+  'Inspect status, activate an installed offline Danbooru tag pack (zh-CN/zh-TW/ja-JP/ko-KR), or trigger resumable download.',
+  {
+    action: z.enum(['status', 'activate', 'download']).default('status'),
+    language: z.enum(['zh-CN', 'zh-TW', 'ja-JP', 'ko-KR']).optional(),
+  },
+  async ({ action, language }) =>
+    trackedTool('manage_tag_packs', { action, language }, async () => {
+      if (action === 'status') return await apiRequest('/api/tagpacks/status');
+      if (action === 'activate' && language) {
+        return await apiRequest('/api/tagpacks/activate', { method: 'POST', body: JSON.stringify({ language }) });
+      }
+      if (action === 'download' && language) {
+        return await apiRequest('/api/tagpacks/download', { method: 'POST', body: JSON.stringify({ language }) });
+      }
+      throw new Error('language is required for activate/download');
+    })
+);
+
+// 22. Query all 8 online galleries & manage gallery cache
+server.tool(
+  'manage_online_gallery',
+  'Search any of the 8 integrated online galleries (aitag, danbooru, safebooru, gelbooru, quicktag, nax, tags-gallery, artist-ranking), inspect AITag work details, or clear local image cache.',
+  {
+    action: z.enum(['search', 'aitag_detail', 'cache_stats', 'clear_cache']).default('search'),
+    source: z.enum(['aitag', 'danbooru', 'safebooru', 'gelbooru', 'quicktag', 'nax', 'tags-gallery', 'artist-ranking']).default('aitag'),
+    query: z.string().optional(),
+    page: z.number().int().min(1).default(1),
+    workId: z.number().int().optional(),
+  },
+  async ({ action, source, query, page, workId }) =>
+    trackedTool('manage_online_gallery', { action, source, query, page }, async () => {
+      if (action === 'cache_stats') return await apiRequest('/api/gallery/cache');
+      if (action === 'clear_cache') return await apiRequest('/api/gallery/cache', { method: 'DELETE' });
+      if (action === 'aitag_detail' && workId) return await apiRequest(`/api/gallery/work/${workId}`);
+      if (source === 'aitag') {
+        return await apiRequest(`/api/gallery/search?page=${page}&q=${encodeURIComponent(query || '')}`);
+      }
+      return await apiRequest(`/api/gallery/unified?source=${encodeURIComponent(source)}&page=${page}&q=${encodeURIComponent(query || '')}`);
+    })
+);
+
 async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);

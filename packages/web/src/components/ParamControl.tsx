@@ -59,7 +59,7 @@ export const ParamControl: React.FC<ParamControlProps> = ({
           {(showNodeBadge || param.isCustomNode) &&
             param.controlType !== 'prompt' &&
             param.controlType !== 'negative-prompt' && (
-              <span className="rounded bg-zinc-200/80 dark:bg-obsidian-800 px-1.5 py-0.5 text-[11px] font-mono text-zinc-600 dark:text-[#B4B8C4] truncate max-w-[140px]">
+              <span className="rounded bg-zinc-200/80 dark:bg-obsidian-800 px-1.5 py-0.5 text-[11px] font-medium text-zinc-700 dark:text-[#C4CAD6] truncate max-w-[140px]">
                 {param.nodeTitle}
               </span>
             )}

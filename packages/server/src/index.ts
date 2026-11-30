@@ -1225,6 +1225,123 @@ app.delete('/api/mcp/external/:id', (req, res) => {
   res.json({ ok: libraryStore.deleteExternalMcpServer(req.params.id) });
 });
 
+// ---- Unified App Config & Custom Resolution Presets (Full-Privilege MCP + Live UI Sync) ----
+app.get('/api/config', (_req, res) => {
+  res.json({
+    appConfig: libraryStore.getAppConfig(),
+    kernelSettings: store.getState().kernelSettings,
+    externalMcpServers: libraryStore.getState().externalMcpServers,
+  });
+});
+
+app.patch('/api/config', (req, res) => {
+  const body = (req.body || {}) as {
+    ui?: Record<string, unknown>;
+    sound?: Record<string, unknown>;
+    translateApi?: Record<string, unknown>;
+    resolutionPresets?: Array<{ id: string; label: string; w: number; h: number; builtin?: boolean }>;
+    kernelSettings?: Partial<KernelSettings>;
+  };
+  const nextAppConfig = libraryStore.updateAppConfig({
+    ui: body.ui as never,
+    sound: body.sound as never,
+    translateApi: body.translateApi as never,
+    resolutionPresets: body.resolutionPresets,
+  });
+  if (body.kernelSettings) {
+    store.updateKernelSettings(body.kernelSettings);
+  }
+  broadcast('config:updated', {
+    appConfig: nextAppConfig,
+    kernelSettings: store.getState().kernelSettings,
+  });
+  res.json({
+    appConfig: nextAppConfig,
+    kernelSettings: store.getState().kernelSettings,
+  });
+});
+
+app.post('/api/config/resolutions', (req, res) => {
+  const { label, w, h } = (req.body || {}) as { label?: string; w?: number; h?: number };
+  if (!w || !h) {
+    res.status(400).json({ error: '宽和高不能为空' });
+    return;
+  }
+  const presets = libraryStore.addResolutionPreset({ label: label || `${w}×${h}`, w, h });
+  broadcast('config:updated', { appConfig: libraryStore.getAppConfig() });
+  res.json({ resolutionPresets: presets });
+});
+
+app.delete('/api/config/resolutions/:id', (req, res) => {
+  const presets = libraryStore.deleteResolutionPreset(req.params.id);
+  broadcast('config:updated', { appConfig: libraryStore.getAppConfig() });
+  res.json({ resolutionPresets: presets });
+});
+
+// ---- Custom User Font Import (.ttf / .otf / .woff2 / .woff) ----
+const FONTS_DIR = path.join(DATA_DIR, 'custom-fonts');
+fs.mkdirSync(FONTS_DIR, { recursive: true });
+
+app.get('/api/fonts', (_req, res) => {
+  try {
+    const files = fs
+      .readdirSync(FONTS_DIR)
+      .filter((f) => /\.(ttf|otf|woff2|woff)$/i.test(f))
+      .map((filename) => ({
+        filename,
+        name: filename.replace(/\.(ttf|otf|woff2|woff)$/i, ''),
+        url: `/api/fonts/file/${encodeURIComponent(filename)}`,
+        sizeBytes: fs.statSync(path.join(FONTS_DIR, filename)).size,
+      }));
+    res.json({ fonts: files });
+  } catch {
+    res.json({ fonts: [] });
+  }
+});
+
+app.post('/api/fonts/upload', upload.single('font'), (req, res) => {
+  const file = req.file;
+  if (!file) {
+    res.status(400).json({ error: '请选择字体文件 (.ttf / .otf / .woff2 / .woff)' });
+    return;
+  }
+  const origName = Buffer.from(file.originalname, 'latin1').toString('utf8');
+  if (!/\.(ttf|otf|woff2|woff)$/i.test(origName)) {
+    res.status(400).json({ error: '仅支持 .ttf / .otf / .woff2 / .woff 格式字体' });
+    return;
+  }
+  const safeName = origName.replace(/[<>:"/\\|?*]/g, '_');
+  fs.writeFileSync(path.join(FONTS_DIR, safeName), file.buffer);
+  res.json({
+    filename: safeName,
+    name: safeName.replace(/\.(ttf|otf|woff2|woff)$/i, ''),
+    url: `/api/fonts/file/${encodeURIComponent(safeName)}`,
+    sizeBytes: file.size,
+  });
+});
+
+app.get('/api/fonts/file/:filename', (req, res) => {
+  const safe = path.basename(req.params.filename);
+  const target = path.join(FONTS_DIR, safe);
+  if (!fs.existsSync(target)) {
+    res.status(404).end();
+    return;
+  }
+  res.setHeader('Cache-Control', 'public, max-age=31536000');
+  res.sendFile(target);
+});
+
+app.delete('/api/fonts/:filename', (req, res) => {
+  const safe = path.basename(req.params.filename);
+  const target = path.join(FONTS_DIR, safe);
+  try {
+    if (fs.existsSync(target)) fs.unlinkSync(target);
+    res.json({ ok: true });
+  } catch {
+    res.status(500).json({ error: '删除字体失败' });
+  }
+});
+
 // ---- C3: Online Gallery (AITag Proxy + Local Cache) ----
 app.get('/api/gallery/config', async (_req, res) => {
   try {

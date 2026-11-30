@@ -42,6 +42,39 @@ export interface ExternalMcpServerItem {
   enabled: boolean;
 }
 
+export interface ResolutionPresetItem {
+  id: string;
+  label: string;
+  w: number;
+  h: number;
+  builtin?: boolean;
+}
+
+export interface AppConfigState {
+  ui: {
+    theme: 'dark' | 'light';
+    fontScale: 'sm' | 'md' | 'lg' | 'xl';
+    fontWeight: '400' | '500' | '600';
+    fontFamily: 'noto' | 'system' | 'rounded';
+    density: 'comfortable' | 'compact';
+    animationsEnabled: boolean;
+    autoCompare: boolean;
+  };
+  sound: {
+    enabled: boolean;
+    preset: 'chime' | 'crystal' | 'soft-bell' | 'retro' | 'custom';
+    volume: number;
+    backgroundOnly: boolean;
+  };
+  translateApi: {
+    provider: 'google' | 'openai';
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+  };
+  resolutionPresets: ResolutionPresetItem[];
+}
+
 export interface LibraryState {
   positivePresets: PromptPresetItem[];
   negativePresets: PromptPresetItem[];
@@ -49,7 +82,44 @@ export interface LibraryState {
   workGroups: WorkGroupItem[];
   workMeta: Record<string, WorkMetaEntry>;
   externalMcpServers: ExternalMcpServerItem[];
+  appConfig: AppConfigState;
 }
+
+export const DEFAULT_RESOLUTION_PRESETS: ResolutionPresetItem[] = [
+  { id: 'res-1-1', label: '1:1 正方形', w: 1024, h: 1024, builtin: true },
+  { id: 'res-2-3', label: '2:3 竖版插画', w: 832, h: 1216, builtin: true },
+  { id: 'res-3-2', label: '3:2 横版插画', w: 1216, h: 832, builtin: true },
+  { id: 'res-3-4', label: '3:4 竖版人像', w: 896, h: 1152, builtin: true },
+  { id: 'res-4-3', label: '4:3 横版构图', w: 1152, h: 896, builtin: true },
+  { id: 'res-16-9', label: '16:9 宽屏壁纸', w: 1344, h: 768, builtin: true },
+  { id: 'res-9-16', label: '9:16 手机竖屏', w: 768, h: 1344, builtin: true },
+  { id: 'res-21-9', label: '21:9 电影宽银幕', w: 1536, h: 640, builtin: true },
+];
+
+export const DEFAULT_APP_CONFIG: AppConfigState = {
+  ui: {
+    theme: 'dark',
+    fontScale: 'md',
+    fontWeight: '500',
+    fontFamily: 'noto',
+    density: 'comfortable',
+    animationsEnabled: true,
+    autoCompare: false,
+  },
+  sound: {
+    enabled: true,
+    preset: 'chime',
+    volume: 0.65,
+    backgroundOnly: false,
+  },
+  translateApi: {
+    provider: 'google',
+    baseUrl: '',
+    apiKey: '',
+    model: 'gpt-4o-mini',
+  },
+  resolutionPresets: DEFAULT_RESOLUTION_PRESETS,
+};
 
 const DEFAULT_LIBRARY: LibraryState = {
   positivePresets: [
@@ -110,6 +180,7 @@ const DEFAULT_LIBRARY: LibraryState = {
   ],
   workMeta: {},
   externalMcpServers: [],
+  appConfig: DEFAULT_APP_CONFIG,
 };
 
 export class LibraryStore {
@@ -132,6 +203,15 @@ export class LibraryStore {
           workGroups: parsed.workGroups ?? DEFAULT_LIBRARY.workGroups,
           workMeta: parsed.workMeta ?? {},
           externalMcpServers: parsed.externalMcpServers ?? [],
+          appConfig: {
+            ui: { ...DEFAULT_APP_CONFIG.ui, ...(parsed.appConfig?.ui ?? {}) },
+            sound: { ...DEFAULT_APP_CONFIG.sound, ...(parsed.appConfig?.sound ?? {}) },
+            translateApi: { ...DEFAULT_APP_CONFIG.translateApi, ...(parsed.appConfig?.translateApi ?? {}) },
+            resolutionPresets:
+              Array.isArray(parsed.appConfig?.resolutionPresets) && parsed.appConfig.resolutionPresets.length > 0
+                ? parsed.appConfig.resolutionPresets
+                : DEFAULT_RESOLUTION_PRESETS,
+          },
         };
       }
     } catch {
@@ -320,5 +400,47 @@ export class LibraryStore {
       return true;
     }
     return false;
+  }
+
+  getAppConfig(): AppConfigState {
+    return this.state.appConfig;
+  }
+
+  updateAppConfig(patch: {
+    ui?: Partial<AppConfigState['ui']>;
+    sound?: Partial<AppConfigState['sound']>;
+    translateApi?: Partial<AppConfigState['translateApi']>;
+    resolutionPresets?: ResolutionPresetItem[];
+  }): AppConfigState {
+    if (patch.ui) this.state.appConfig.ui = { ...this.state.appConfig.ui, ...patch.ui };
+    if (patch.sound) this.state.appConfig.sound = { ...this.state.appConfig.sound, ...patch.sound };
+    if (patch.translateApi) {
+      this.state.appConfig.translateApi = { ...this.state.appConfig.translateApi, ...patch.translateApi };
+    }
+    if (Array.isArray(patch.resolutionPresets)) {
+      this.state.appConfig.resolutionPresets = patch.resolutionPresets;
+    }
+    this.save();
+    return this.state.appConfig;
+  }
+
+  addResolutionPreset(input: { label: string; w: number; h: number }): ResolutionPresetItem[] {
+    const w = Math.max(64, Math.min(8192, Math.round(Number(input.w) || 1024)));
+    const h = Math.max(64, Math.min(8192, Math.round(Number(input.h) || 1024)));
+    const item: ResolutionPresetItem = {
+      id: `res-${randomUUID().slice(0, 8)}`,
+      label: input.label.trim() || `${w}×${h}`,
+      w,
+      h,
+    };
+    this.state.appConfig.resolutionPresets = [...this.state.appConfig.resolutionPresets, item];
+    this.save();
+    return this.state.appConfig.resolutionPresets;
+  }
+
+  deleteResolutionPreset(id: string): ResolutionPresetItem[] {
+    this.state.appConfig.resolutionPresets = this.state.appConfig.resolutionPresets.filter((r) => r.id !== id);
+    this.save();
+    return this.state.appConfig.resolutionPresets;
   }
 }

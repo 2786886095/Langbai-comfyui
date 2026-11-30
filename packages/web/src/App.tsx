@@ -75,6 +75,9 @@ export default function App() {
   const [fontFamily, setFontFamily] = useState<UiFontFamily>(
     () => (localStorage.getItem('langbai-font-family') as UiFontFamily) || 'noto',
   );
+  const [customFontUrl, setCustomFontUrl] = useState<string>(
+    () => localStorage.getItem('langbai-custom-font-url') || '',
+  );
   const [density, setDensity] = useState<UiDensity>(
     () => (localStorage.getItem('langbai-density') as UiDensity) || 'comfortable',
   );
@@ -94,9 +97,23 @@ export default function App() {
     localStorage.setItem('langbai-font-scale', fontScale);
     localStorage.setItem('langbai-font-weight', fontWeight);
     localStorage.setItem('langbai-font-family', fontFamily);
+    localStorage.setItem('langbai-custom-font-url', customFontUrl);
     localStorage.setItem('langbai-density', density);
     localStorage.setItem('langbai-animations', animationsEnabled ? '1' : '0');
-  }, [fontScale, fontWeight, fontFamily, density, animationsEnabled]);
+
+    // Dynamically inject @font-face when a custom user font is active
+    let styleEl = document.getElementById('langbai-custom-font-style') as HTMLStyleElement | null;
+    if (customFontUrl) {
+      if (!styleEl) {
+        styleEl = document.createElement('style');
+        styleEl.id = 'langbai-custom-font-style';
+        document.head.appendChild(styleEl);
+      }
+      styleEl.textContent = `@font-face { font-family: 'LangbaiCustomFont'; src: url('${customFontUrl}'); font-display: swap; }`;
+    } else if (styleEl) {
+      styleEl.textContent = '';
+    }
+  }, [fontScale, fontWeight, fontFamily, customFontUrl, density, animationsEnabled]);
   const soundEnabledRef = useRef(soundEnabled);
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
@@ -207,6 +224,43 @@ export default function App() {
           if (msg.type === 'job:preview') {
             const p = msg.payload as { dataUrl?: string };
             if (p.dataUrl) setLivePreviewUrl(p.dataUrl);
+            return;
+          }
+          if (msg.type === 'config:updated') {
+            const p = msg.payload as {
+              appConfig?: {
+                ui?: {
+                  theme?: 'dark' | 'light';
+                  fontScale?: UiFontScale;
+                  fontWeight?: UiFontWeight;
+                  fontFamily?: UiFontFamily;
+                  density?: UiDensity;
+                  animationsEnabled?: boolean;
+                };
+                sound?: { enabled?: boolean };
+                translateApi?: { provider?: string; baseUrl?: string; apiKey?: string; model?: string };
+              };
+            };
+            const ui = p.appConfig?.ui;
+            if (ui) {
+              if (ui.theme) setDarkMode(ui.theme === 'dark');
+              if (ui.fontScale) setFontScale(ui.fontScale);
+              if (ui.fontWeight) setFontWeight(ui.fontWeight);
+              if (ui.fontFamily) setFontFamily(ui.fontFamily);
+              if (ui.density) setDensity(ui.density);
+              if (ui.animationsEnabled !== undefined) setAnimationsEnabled(ui.animationsEnabled);
+            }
+            if (p.appConfig?.sound?.enabled !== undefined) {
+              setSoundEnabled(p.appConfig.sound.enabled);
+            }
+            if (p.appConfig?.translateApi) {
+              const t = p.appConfig.translateApi;
+              if (t.provider) localStorage.setItem('langbai.translate.provider', t.provider);
+              if (t.baseUrl !== undefined) localStorage.setItem('langbai.translate.baseUrl', t.baseUrl);
+              if (t.apiKey !== undefined) localStorage.setItem('langbai.translate.apiKey', t.apiKey);
+              if (t.model !== undefined) localStorage.setItem('langbai.translate.model', t.model);
+            }
+            window.dispatchEvent(new CustomEvent('langbai:config-updated', { detail: p.appConfig }));
             return;
           }
           setSnapshot((prev) => {
@@ -732,6 +786,11 @@ export default function App() {
                   onSetFontWeight={setFontWeight}
                   fontFamily={fontFamily}
                   onSetFontFamily={setFontFamily}
+                  customFontUrl={customFontUrl}
+                  onSelectCustomFont={(url) => {
+                    setCustomFontUrl(url);
+                    setFontFamily('custom');
+                  }}
                   density={density}
                   onSetDensity={setDensity}
                   animationsEnabled={animationsEnabled}

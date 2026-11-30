@@ -36,7 +36,7 @@ import { api } from '../lib/api';
 
 export type UiFontScale = 'sm' | 'md' | 'lg' | 'xl';
 export type UiFontWeight = '400' | '500' | '600';
-export type UiFontFamily = 'noto' | 'system' | 'rounded';
+export type UiFontFamily = 'noto' | 'system' | 'rounded' | 'custom';
 export type UiDensity = 'comfortable' | 'compact';
 
 interface Props {
@@ -48,6 +48,8 @@ interface Props {
   onSetFontWeight: (weight: UiFontWeight) => void;
   fontFamily: UiFontFamily;
   onSetFontFamily: (family: UiFontFamily) => void;
+  customFontUrl: string;
+  onSelectCustomFont: (url: string, name: string) => void;
   density: UiDensity;
   onSetDensity: (density: UiDensity) => void;
   animationsEnabled: boolean;
@@ -103,6 +105,8 @@ export const SettingsView: React.FC<Props> = ({
   onSetFontWeight,
   fontFamily,
   onSetFontFamily,
+  customFontUrl,
+  onSelectCustomFont,
   density,
   onSetDensity,
   animationsEnabled,
@@ -120,6 +124,18 @@ export const SettingsView: React.FC<Props> = ({
   const [customTagCount, setCustomTagCount] = useState(() => getCustomTagPack().length);
   const fileRef = useRef<HTMLInputElement>(null);
   const audioFileRef = useRef<HTMLInputElement>(null);
+  const fontFileRef = useRef<HTMLInputElement>(null);
+  const [customFonts, setCustomFonts] = useState<Array<{ filename: string; name: string; url: string; sizeBytes: number }>>([]);
+  const [uploadingFont, setUploadingFont] = useState(false);
+
+  const refreshCustomFonts = async () => {
+    try {
+      const r = await api.listCustomFonts();
+      setCustomFonts(r.fonts);
+    } catch {
+      // ignore
+    }
+  };
 
   // G4 Sound config
   const [soundCfg, setSoundCfg] = useState<SoundConfig>(() => ({ ...loadSoundConfig(), enabled: soundEnabled }));
@@ -164,6 +180,7 @@ export const SettingsView: React.FC<Props> = ({
   useEffect(() => {
     void refreshTagPack();
     void refreshGalleryCache();
+    void refreshCustomFonts();
   }, []);
 
   useEffect(() => {
@@ -349,7 +366,42 @@ export const SettingsView: React.FC<Props> = ({
             </div>
 
             <div className="space-y-2 md:col-span-2">
-              <label className="text-xs font-medium text-ink-secondary">字体族</label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-medium text-ink-secondary">字体族与自定义导入字体</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={fontFileRef}
+                    type="file"
+                    accept=".ttf,.otf,.woff2,.woff"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      setUploadingFont(true);
+                      try {
+                        const uploaded = await api.uploadCustomFont(file);
+                        await refreshCustomFonts();
+                        onSelectCustomFont(uploaded.url, uploaded.name);
+                        onNotify?.(`已导入并启用自定义字体：${uploaded.name}`);
+                      } catch (err) {
+                        onNotify?.(err instanceof Error ? err.message : '字体导入失败');
+                      } finally {
+                        setUploadingFont(false);
+                        e.target.value = '';
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadingFont}
+                    onClick={() => fontFileRef.current?.click()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent/15 hover:bg-accent/25 border border-accent/30 text-accent text-xs font-medium"
+                  >
+                    <Upload className="w-3 h-3" />
+                    {uploadingFont ? '导入中...' : '导入本地字体 (.ttf/.otf/.woff2)'}
+                  </button>
+                </div>
+              </div>
               <div className="grid grid-cols-3 gap-2">
                 {FONT_FAMILY_OPTIONS.map((opt) => (
                   <button
@@ -364,6 +416,42 @@ export const SettingsView: React.FC<Props> = ({
                   </button>
                 ))}
               </div>
+              {customFonts.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {customFonts.map((f) => {
+                    const active = fontFamily === 'custom' && customFontUrl === f.url;
+                    return (
+                      <div
+                        key={f.filename}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs ${
+                          active ? 'bg-accent/15 border-accent text-accent font-medium' : 'bg-surface-subtle border-border-subtle text-ink-secondary'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => { onSelectCustomFont(f.url, f.name); onNotify?.(`已切换为自定义字体：${f.name}`); }}
+                          className="hover:text-ink-primary"
+                        >
+                          {f.name} ({(f.sizeBytes / 1024 / 1024).toFixed(1)}MB)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await api.deleteCustomFont(f.filename);
+                            await refreshCustomFonts();
+                            if (active) onSetFontFamily('noto');
+                            onNotify?.(`已删除字体：${f.name}`);
+                          }}
+                          className="hover:text-rose-500"
+                          title="删除字体"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="space-y-2">

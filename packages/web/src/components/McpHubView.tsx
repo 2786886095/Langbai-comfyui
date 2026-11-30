@@ -28,6 +28,9 @@ const MCP_TOOLS = [
   { name: 'manage_prompt_library', desc: '整理正面预设、负面词库与画风库（永久删除需桌面端确认）' },
   { name: 'manage_works_collection', desc: '整理作品分组、收藏与重命名' },
   { name: 'search_tag_dictionary', desc: '直接检索已安装的 51 万条多语 Danbooru 离线词典' },
+  { name: 'manage_app_config', desc: '全权限读写软件任意参数与 API 配置（外观/字号/提示音/翻译API/自定义分辨率/外部MCP），实时同步界面' },
+  { name: 'manage_tag_packs', desc: '查看、切换或触发下载 51 万条多语离线 Danbooru 词库' },
+  { name: 'manage_online_gallery', desc: '检索全部 8 大在线画廊源（AITag/Danbooru/NAX/画师榜等）与管理本地缓存' },
 ];
 
 export const McpHubView: React.FC<McpHubViewProps> = ({ events, onToast }) => {

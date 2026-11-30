@@ -30,7 +30,10 @@ import {
   Copy,
   List,
   LayoutGrid,
+  Plus,
+  X,
 } from 'lucide-react';
+import { api } from '../lib/api';
 import {
   extractComfyMetadataFromPng,
   type CompiledWorkflowSchema,
@@ -83,12 +86,15 @@ const GROUP_LABELS: Record<SemanticGroupId, string> = {
   plugins: '第三方插件节点',
 };
 
-const ASPECT_PRESETS = [
-  { label: '1:1', w: 1024, h: 1024 },
-  { label: '3:4', w: 896, h: 1152 },
-  { label: '4:3', w: 1152, h: 896 },
-  { label: '16:9', w: 1344, h: 768 },
-  { label: '9:16', w: 768, h: 1344 },
+const DEFAULT_ASPECT_PRESETS: Array<{ id: string; label: string; w: number; h: number; builtin?: boolean }> = [
+  { id: 'res-1-1', label: '1:1 正方形', w: 1024, h: 1024, builtin: true },
+  { id: 'res-2-3', label: '2:3 竖版插画', w: 832, h: 1216, builtin: true },
+  { id: 'res-3-2', label: '3:2 横版插画', w: 1216, h: 832, builtin: true },
+  { id: 'res-3-4', label: '3:4 竖版人像', w: 896, h: 1152, builtin: true },
+  { id: 'res-4-3', label: '4:3 横版构图', w: 1152, h: 896, builtin: true },
+  { id: 'res-16-9', label: '16:9 宽屏壁纸', w: 1344, h: 768, builtin: true },
+  { id: 'res-9-16', label: '9:16 手机竖屏', w: 768, h: 1344, builtin: true },
+  { id: 'res-21-9', label: '21:9 电影宽银幕', w: 1536, h: 640, builtin: true },
 ];
 
 export const StudioView: React.FC<StudioViewProps> = ({
@@ -132,6 +138,28 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [lightboxJobId, setLightboxJobId] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const lastCompletedIdRef = useRef<string | null>(null);
+
+  // Resolution preset list (synced with backend /api/config & MCP)
+  const [resPresets, setResPresets] = useState(DEFAULT_ASPECT_PRESETS);
+  const [addingRes, setAddingRes] = useState(false);
+  const [newResLabel, setNewResLabel] = useState('');
+  const [newResW, setNewResW] = useState(1024);
+  const [newResH, setNewResH] = useState(1024);
+
+  useEffect(() => {
+    const loadRes = () => {
+      void api.getAppConfig().then((r) => {
+        if (r.appConfig?.resolutionPresets?.length) setResPresets(r.appConfig.resolutionPresets);
+      }).catch(() => {});
+    };
+    loadRes();
+    const onUpdated = (e: Event) => {
+      const cfg = (e as CustomEvent<{ resolutionPresets?: typeof DEFAULT_ASPECT_PRESETS }>).detail;
+      if (cfg?.resolutionPresets?.length) setResPresets(cfg.resolutionPresets);
+    };
+    window.addEventListener('langbai:config-updated', onUpdated);
+    return () => window.removeEventListener('langbai:config-updated', onUpdated);
+  }, []);
 
   // B4: Automatic comparison when a new image completes
   useEffect(() => {
@@ -465,31 +493,129 @@ export const StudioView: React.FC<StudioViewProps> = ({
                   互换宽高 ({String(widthParam.value)}×{String(heightParam.value)})
                 </button>
               </div>
-              <div className="grid grid-cols-5 gap-1.5">
-                {ASPECT_PRESETS.map((preset) => {
-                  const selected =
-                    Number(widthParam.value) === preset.w && Number(heightParam.value) === preset.h;
-                  return (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() =>
-                        onBatchUpdateParams({
-                          [widthParam.id]: preset.w,
-                          [heightParam.id]: preset.h,
-                        })
-                      }
-                      className={`rounded-md py-1 text-xs font-mono transition-colors border ${
-                        selected
-                          ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-300 font-semibold'
-                          : 'border-zinc-300 dark:border-obsidian-700 bg-zinc-50 dark:bg-obsidian-850 text-zinc-700 dark:text-[#D5D9E4] hover:bg-zinc-100 dark:hover:bg-obsidian-800'
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
+              <div className="flex items-center gap-1.5">
+                <select
+                  aria-label="快捷分辨率比例"
+                  value={
+                    resPresets.find((p) => p.w === Number(widthParam.value) && p.h === Number(heightParam.value))?.id || ''
+                  }
+                  onChange={(e) => {
+                    const chosen = resPresets.find((p) => p.id === e.target.value);
+                    if (chosen) {
+                      onBatchUpdateParams({ [widthParam.id]: chosen.w, [heightParam.id]: chosen.h });
+                    }
+                  }}
+                  className="flex-1 min-w-0 rounded-md border border-border-subtle bg-surface-subtle px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
+                >
+                  <option value="">
+                    自定义当前 ({String(widthParam.value)}×{String(heightParam.value)})
+                  </option>
+                  {resPresets.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.label} ({preset.w}×{preset.h})
+                    </option>
+                  ))}
+                </select>
+                <motion.button
+                  whileTap={{ scale: 0.94 }}
+                  type="button"
+                  onClick={() => {
+                    setNewResW(Number(widthParam.value) || 1024);
+                    setNewResH(Number(heightParam.value) || 1024);
+                    setNewResLabel('');
+                    setAddingRes((v) => !v);
+                  }}
+                  title="添加自定义常用分辨率比例"
+                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md border border-border-subtle bg-surface-subtle hover:bg-surface-hover text-xs text-ink-secondary hover:text-ink-primary shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>常用</span>
+                </motion.button>
               </div>
+
+              <AnimatePresence>
+                {addingRes && (
+                  <motion.div
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    exit={{ opacity: 0, height: 0 }}
+                    className="overflow-hidden"
+                  >
+                    <div className="mt-2 p-2.5 rounded-lg bg-surface-subtle border border-border-subtle space-y-2 text-xs">
+                      <div className="flex items-center justify-between text-[11px] font-medium text-ink-secondary">
+                        <span>加入自定义常用比例</span>
+                        <button type="button" onClick={() => setAddingRes(false)} className="text-ink-muted hover:text-ink-primary">
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-12 gap-1.5">
+                        <input
+                          value={newResLabel}
+                          onChange={(e) => setNewResLabel(e.target.value)}
+                          placeholder="名称 (如 4:5 竖图)"
+                          className="col-span-6 px-2 py-1 rounded bg-panel border border-border-subtle text-xs text-ink-primary"
+                        />
+                        <input
+                          type="number"
+                          step={64}
+                          value={newResW}
+                          onChange={(e) => setNewResW(Number(e.target.value))}
+                          className="col-span-3 px-2 py-1 rounded bg-panel border border-border-subtle text-xs font-mono text-ink-primary"
+                        />
+                        <input
+                          type="number"
+                          step={64}
+                          value={newResH}
+                          onChange={(e) => setNewResH(Number(e.target.value))}
+                          className="col-span-3 px-2 py-1 rounded bg-panel border border-border-subtle text-xs font-mono text-ink-primary"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await api.addResolutionPreset({
+                              label: newResLabel.trim() || `${newResW}×${newResH}`,
+                              w: newResW,
+                              h: newResH,
+                            });
+                            setResPresets(res.resolutionPresets);
+                            onBatchUpdateParams({ [widthParam.id]: newResW, [heightParam.id]: newResH });
+                            setAddingRes(false);
+                            onToast(`已添加常用比例：${newResLabel.trim() || `${newResW}×${newResH}`}`);
+                          }}
+                          className="px-3 py-1 rounded bg-accent hover:bg-accent-hover text-white text-[11px] font-medium"
+                        >
+                          保存并应用
+                        </button>
+                        {resPresets.some((p) => !p.builtin) && (
+                          <div className="flex flex-wrap gap-1 justify-end">
+                            {resPresets.filter((p) => !p.builtin).map((custom) => (
+                              <span
+                                key={custom.id}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-panel border border-border-subtle text-[10px] text-ink-secondary"
+                              >
+                                {custom.label}
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const res = await api.deleteResolutionPreset(custom.id);
+                                    setResPresets(res.resolutionPresets);
+                                    onToast(`已删除比例：${custom.label}`);
+                                  }}
+                                  className="hover:text-rose-500"
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
           )}
 

@@ -72,6 +72,9 @@
   html[data-font-family="rounded"] body {
     font-family: 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei UI', sans-serif;
   }
+  html[data-font-family="custom"] body {
+    font-family: 'LangbaiCustomFont', 'Noto Sans SC', 'Microsoft YaHei UI', sans-serif;
+  }
   html[data-density="compact"] {
     --ui-panel-pad: 0.75rem;
   }

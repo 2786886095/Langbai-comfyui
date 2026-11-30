@@ -465,4 +465,64 @@ export const api = {
 
   // ---- G8: Diagnostics ----
   getDiagnostics: () => req<Record<string, unknown>>('/api/diagnostics'),
+
+  // ---- Unified App Config & Custom Resolution Presets ----
+  getAppConfig: () =>
+    req<{
+      appConfig: {
+        ui: {
+          theme: 'dark' | 'light';
+          fontScale: 'sm' | 'md' | 'lg' | 'xl';
+          fontWeight: '400' | '500' | '600';
+          fontFamily: 'noto' | 'system' | 'rounded';
+          density: 'comfortable' | 'compact';
+          animationsEnabled: boolean;
+          autoCompare: boolean;
+        };
+        sound: {
+          enabled: boolean;
+          preset: 'chime' | 'crystal' | 'soft-bell' | 'retro' | 'custom';
+          volume: number;
+          backgroundOnly: boolean;
+        };
+        translateApi: {
+          provider: 'google' | 'openai';
+          baseUrl: string;
+          apiKey: string;
+          model: string;
+        };
+        resolutionPresets: Array<{ id: string; label: string; w: number; h: number; builtin?: boolean }>;
+      };
+    }>('/api/config'),
+
+  updateAppConfig: (patch: Record<string, unknown>) =>
+    req('/api/config', { method: 'PATCH', body: JSON.stringify(patch) }),
+
+  addResolutionPreset: (item: { label: string; w: number; h: number }) =>
+    req<{ resolutionPresets: Array<{ id: string; label: string; w: number; h: number; builtin?: boolean }> }>(
+      '/api/config/resolutions',
+      { method: 'POST', body: JSON.stringify(item) },
+    ),
+
+  deleteResolutionPreset: (id: string) =>
+    req<{ resolutionPresets: Array<{ id: string; label: string; w: number; h: number; builtin?: boolean }> }>(
+      `/api/config/resolutions/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
+
+  // ---- Custom User Fonts ----
+  listCustomFonts: () =>
+    req<{ fonts: Array<{ filename: string; name: string; url: string; sizeBytes: number }> }>('/api/fonts'),
+
+  uploadCustomFont: async (file: File) => {
+    const fd = new FormData();
+    fd.append('font', file);
+    const res = await fetch('/api/fonts/upload', { method: 'POST', body: fd });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '字体上传失败');
+    return data as { filename: string; name: string; url: string; sizeBytes: number };
+  },
+
+  deleteCustomFont: (filename: string) =>
+    req<{ ok: boolean }>(`/api/fonts/${encodeURIComponent(filename)}`, { method: 'DELETE' }),
 };
