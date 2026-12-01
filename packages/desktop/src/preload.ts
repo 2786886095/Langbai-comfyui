@@ -14,4 +14,8 @@ contextBridge.exposeInMainWorld('langbaiDesktop', {
     return () => ipcRenderer.removeListener('window:close-requested', handler);
   },
   selectDirectory: () => ipcRenderer.invoke('dialog:select-directory') as Promise<string | null>,
+  launchUpdateInstaller: (filePath: string) =>
+    ipcRenderer.invoke('app:launch-installer', filePath) as Promise<{ ok: boolean; error?: string }>,
+  revealUpdateFile: (filePath: string) =>
+    ipcRenderer.invoke('app:reveal-update', filePath) as Promise<{ ok: boolean }>,
 });

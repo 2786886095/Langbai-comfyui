@@ -164,6 +164,8 @@ async function startEmbeddedServer(): Promise<{ port: number; ok: boolean; stder
       LANGBAI_WEB_DIST: webDist,
       LANGBAI_DATA_DIR: dataDir,
       LANGBAI_MCP_ENTRY: mcpEntry,
+      LANGBAI_APP_VERSION: app.getVersion(),
+      LANGBAI_IS_PORTABLE: process.env.PORTABLE_EXECUTABLE_FILE ? '1' : '0',
       ...(app.isPackaged ? { LANGBAI_ELECTRON_EXEC: process.execPath } : {}),
       ...(autoProxy ? { LANGBAI_AUTO_PROXY: autoProxy } : {}),
     },
@@ -344,6 +346,38 @@ ipcMain.handle('dialog:select-directory', async () => {
   });
   if (result.canceled || !result.filePaths.length) return null;
   return result.filePaths[0];
+});
+
+// Strictly validate downloaded update installer lives inside userData/workbench-data/updates/ before launching
+function resolveSafeUpdateExe(rawPath: string): string | null {
+  if (!rawPath || typeof rawPath !== 'string') return null;
+  const updatesRoot = path.resolve(app.getPath('userData'), 'workbench-data', 'updates');
+  const resolved = path.resolve(rawPath);
+  if (!resolved.startsWith(updatesRoot + path.sep)) return null;
+  if (!resolved.toLowerCase().endsWith('.exe')) return null;
+  if (!fs.existsSync(resolved)) return null;
+  return resolved;
+}
+
+ipcMain.handle('app:launch-installer', async (_e, filePath: string) => {
+  const safePath = resolveSafeUpdateExe(filePath);
+  if (!safePath) return { ok: false, error: '无效的更新包路径' };
+  try {
+    const child = spawn(safePath, [], { detached: true, stdio: 'ignore' });
+    child.unref();
+    isQuitting = true;
+    setTimeout(() => app.quit(), 300);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle('app:reveal-update', async (_e, filePath: string) => {
+  const safePath = resolveSafeUpdateExe(filePath);
+  if (!safePath) return { ok: false };
+  shell.showItemInFolder(safePath);
+  return { ok: true };
 });
 
 if (gotSingleInstanceLock) {

@@ -570,4 +570,74 @@ export const api = {
 
   deleteCustomFont: (filename: string) =>
     req<{ ok: boolean }>(`/api/fonts/${encodeURIComponent(filename)}`, { method: 'DELETE' }),
+
+  // ---- In-App GitHub Release Updater ----
+  checkAppUpdate: () =>
+    req<{
+      currentVersion: string;
+      latestVersion: string;
+      hasUpdate: boolean;
+      releaseUrl: string;
+      releaseNotes: string;
+      publishedAt: string;
+      assetName: string;
+      assetSize: number;
+      downloadUrl: string;
+      isPortable: boolean;
+      checkedAt: number;
+      download: {
+        status: 'idle' | 'downloading' | 'ready' | 'error';
+        progress: number;
+        downloadedBytes: number;
+        totalBytes: number;
+        speedMbps: number;
+        filePath?: string;
+        assetName?: string;
+        error?: string;
+      };
+    }>('/api/app/update/check'),
+
+  getAppUpdateStatus: () =>
+    req<{
+      currentVersion: string;
+      isPortable: boolean;
+      info: {
+        currentVersion: string;
+        latestVersion: string;
+        hasUpdate: boolean;
+        releaseUrl: string;
+        releaseNotes: string;
+        publishedAt: string;
+        assetName: string;
+        assetSize: number;
+        downloadUrl: string;
+        isPortable: boolean;
+        checkedAt: number;
+      } | null;
+      download: {
+        status: 'idle' | 'downloading' | 'ready' | 'error';
+        progress: number;
+        downloadedBytes: number;
+        totalBytes: number;
+        speedMbps: number;
+        filePath?: string;
+        assetName?: string;
+        error?: string;
+      };
+    }>('/api/app/update/status'),
+
+  downloadAppUpdate: (payload?: { downloadUrl?: string; assetName?: string }) =>
+    req<{
+      status: 'idle' | 'downloading' | 'ready' | 'error';
+      progress: number;
+      downloadedBytes: number;
+      totalBytes: number;
+      speedMbps: number;
+      filePath?: string;
+      assetName?: string;
+      error?: string;
+    }>('/api/app/update/download', { method: 'POST', body: JSON.stringify(payload || {}) }),
+
+  cancelAppUpdate: () =>
+    req<{ ok: boolean }>('/api/app/update/cancel', { method: 'POST' }),
 };

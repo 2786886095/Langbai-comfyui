@@ -38,6 +38,7 @@ import { collectSystemTelemetry } from './telemetry.js';
 import { kernelManager } from './kernel-manager.js';
 import { colabManager } from './colab-manager.js';
 import { localModelDownloader } from './model-downloader.js';
+import { appUpdater } from './app-updater.js';
 import { TagPackManager, type TagPackLanguage } from './tag-pack-manager.js';
 import { AitagClient } from './aitag-client.js';
 import { MultiGalleryClient, type UnifiedGallerySource } from './online-gallery.js';
@@ -309,6 +310,10 @@ localModelDownloader.subscribe((tasks) => {
   broadcast('models:downloads', tasks);
 });
 
+appUpdater.subscribe((state) => {
+  broadcast('app:update-progress', state);
+});
+
 comfyWsBridge.setListener((ev) => {
   if (ev.previewDataUrl) {
     broadcast('job:preview', { dataUrl: ev.previewDataUrl });
@@ -427,7 +432,40 @@ void refreshActiveInstanceHealth();
 // ============ API ROUTES ============
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, name: 'Langbai ComfyUI Workbench', version: '1.0.0', clientId: CLIENT_ID });
+  res.json({ ok: true, name: 'Langbai ComfyUI Workbench', version: appUpdater.getCurrentVersion(), clientId: CLIENT_ID });
+});
+
+// ---- In-App GitHub Release Updater ----
+app.get('/api/app/update/check', async (_req, res) => {
+  try {
+    const info = await appUpdater.checkForUpdate();
+    res.json({ ...info, download: appUpdater.getState().download });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.get('/api/app/update/status', (_req, res) => {
+  res.json({
+    currentVersion: appUpdater.getCurrentVersion(),
+    isPortable: appUpdater.isPortable(),
+    ...appUpdater.getState(),
+  });
+});
+
+app.post('/api/app/update/download', async (req, res) => {
+  try {
+    const { downloadUrl, assetName } = (req.body || {}) as { downloadUrl?: string; assetName?: string };
+    const state = await appUpdater.startDownload(DATA_DIR, downloadUrl, assetName);
+    res.json(state);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.post('/api/app/update/cancel', (_req, res) => {
+  appUpdater.cancelDownload();
+  res.json({ ok: true });
 });
 
 app.get('/api/mcp/client-config', (_req, res) => {

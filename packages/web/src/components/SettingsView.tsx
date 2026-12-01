@@ -166,7 +166,21 @@ export const SettingsView: React.FC<Props> = ({
   // G8 Diagnostics
   const [diagText, setDiagText] = useState<string>('');
   const [loadingDiag, setLoadingDiag] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'appearance' | 'tags' | 'audio' | 'network' | 'diagnostics'>('appearance');
+  const [settingsTab, setSettingsTab] = useState<'appearance' | 'tags' | 'audio' | 'network' | 'update' | 'diagnostics'>('appearance');
+
+  // In-app GitHub Release Updater state
+  const [appVersion, setAppVersion] = useState('1.0.1');
+  const [isPortableApp, setIsPortableApp] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<Awaited<ReturnType<typeof api.checkAppUpdate>> | null>(null);
+  const [updateDl, setUpdateDl] = useState<Awaited<ReturnType<typeof api.downloadAppUpdate>>>({
+    status: 'idle',
+    progress: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    speedMbps: 0,
+  });
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateErr, setUpdateErr] = useState<string | null>(null);
 
   const refreshTagPack = async () => {
     try {
@@ -201,6 +215,19 @@ export const SettingsView: React.FC<Props> = ({
         setGelbooruApiKey(net.gelbooruApiKey || '');
       }
     }).catch(() => {});
+    void api.getAppUpdateStatus().then((st) => {
+      setAppVersion(st.currentVersion);
+      setIsPortableApp(st.isPortable);
+      if (st.info) setUpdateInfo({ ...st.info, download: st.download });
+      if (st.download) setUpdateDl(st.download);
+    }).catch(() => {});
+
+    const onUpdateProgress = (e: Event) => {
+      const detail = (e as CustomEvent<typeof updateDl>).detail;
+      if (detail) setUpdateDl(detail);
+    };
+    window.addEventListener('langbai:update-progress', onUpdateProgress);
+    return () => window.removeEventListener('langbai:update-progress', onUpdateProgress);
   }, []);
 
   useEffect(() => {
@@ -335,6 +362,7 @@ export const SettingsView: React.FC<Props> = ({
     { id: 'tags', label: '词库与翻译', icon: BookOpen },
     { id: 'audio', label: '音频与提示', icon: Volume2 },
     { id: 'network', label: '网络与内核', icon: Sliders },
+    { id: 'update', label: '软件更新', icon: Download },
     { id: 'diagnostics', label: '诊断与快捷键', icon: Keyboard },
   ] as const;
 
@@ -1010,6 +1038,185 @@ export const SettingsView: React.FC<Props> = ({
               清理画廊缓存
             </button>
           </div>
+        </section>
+        )}
+
+        {/* 软件更新 (GitHub Release) */}
+        {settingsTab === 'update' && (
+        <section className="rounded-xl bg-panel border border-border-subtle p-5 space-y-4">
+          <div className="flex items-center justify-between flex-wrap gap-3">
+            <div>
+              <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
+                <Download className="w-4 h-4 text-accent" />
+                <span>软件更新 (GitHub Release)</span>
+                <span className="px-2 py-0.5 rounded bg-surface-subtle border border-border-subtle font-mono text-[11px] text-ink-secondary">
+                  v{appVersion} · {isPortableApp ? '便携版' : '安装版'}
+                </span>
+              </div>
+              <p className="text-xs text-ink-muted mt-1">
+                从官方仓库 2786886095/Langbai-comfyui 检查并一键下载最新版安装包
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={async () => {
+                setCheckingUpdate(true);
+                setUpdateErr(null);
+                try {
+                  const res = await api.checkAppUpdate();
+                  setUpdateInfo(res);
+                  setUpdateDl(res.download);
+                  onNotify?.(
+                    res.hasUpdate
+                      ? `发现新版本 v${res.latestVersion}！`
+                      : `当前已是最新版本 (v${res.currentVersion})`,
+                  );
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : String(err);
+                  setUpdateErr(msg);
+                  onNotify?.(`检查更新失败：${msg}`);
+                } finally {
+                  setCheckingUpdate(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium disabled:opacity-60"
+            >
+              {checkingUpdate ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+              {checkingUpdate ? '正在检查...' : '检查 GitHub 最新版'}
+            </button>
+          </div>
+
+          {updateErr && (
+            <div className="rounded-lg bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-xs text-rose-500">
+              {updateErr}
+            </div>
+          )}
+
+          {updateInfo && (
+            <div className="rounded-xl bg-surface-subtle/70 border border-border-subtle p-4 space-y-3">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-ink-primary">
+                    {updateInfo.hasUpdate
+                      ? `有新版本可用：v${updateInfo.currentVersion} → v${updateInfo.latestVersion}`
+                      : `已是最新版本：v${updateInfo.latestVersion}`}
+                  </span>
+                  {updateInfo.assetSize > 0 && (
+                    <span className="text-[11px] font-mono text-ink-muted">
+                      ({(updateInfo.assetSize / 1024 / 1024).toFixed(1)} MB)
+                    </span>
+                  )}
+                </div>
+                <a
+                  href={updateInfo.releaseUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-xs text-accent hover:underline"
+                >
+                  在 GitHub 查看 Release →
+                </a>
+              </div>
+
+              {updateInfo.releaseNotes && (
+                <pre className="max-h-44 overflow-auto whitespace-pre-wrap rounded-lg bg-panel border border-border-subtle p-3 text-xs text-ink-secondary leading-relaxed">
+                  {updateInfo.releaseNotes}
+                </pre>
+              )}
+
+              {updateDl.status === 'downloading' && (
+                <div className="space-y-1.5">
+                  <div className="h-2 rounded-full bg-panel overflow-hidden border border-border-subtle">
+                    <div
+                      className="h-full bg-accent transition-all duration-300"
+                      style={{ width: `${Math.min(100, updateDl.progress)}%` }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] font-mono text-ink-muted">
+                    <span>
+                      正在下载 {updateDl.assetName} · {updateDl.progress.toFixed(1)}% ({updateDl.speedMbps} MB/s)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void api.cancelAppUpdate()}
+                      className="text-rose-500 hover:underline"
+                    >
+                      取消下载
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {updateDl.status === 'error' && updateDl.error && (
+                <div className="text-xs text-rose-500">下载失败：{updateDl.error}</div>
+              )}
+
+              <div className="flex items-center gap-2 flex-wrap">
+                {updateInfo.downloadUrl && updateDl.status !== 'downloading' && updateDl.status !== 'ready' && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const st = await api.downloadAppUpdate({
+                          downloadUrl: updateInfo.downloadUrl,
+                          assetName: updateInfo.assetName,
+                        });
+                        setUpdateDl(st);
+                        onNotify?.('已开始后台下载最新安装包');
+                      } catch (err) {
+                        onNotify?.(err instanceof Error ? err.message : '启动下载失败');
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {updateInfo.hasUpdate ? `一键下载 v${updateInfo.latestVersion}` : `重新下载 v${updateInfo.latestVersion}`}
+                  </button>
+                )}
+
+                {updateDl.status === 'ready' && updateDl.filePath && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const desktop = (
+                          window as unknown as {
+                            langbaiDesktop?: {
+                              launchUpdateInstaller?: (p: string) => Promise<{ ok: boolean; error?: string }>;
+                            };
+                          }
+                        ).langbaiDesktop;
+                        if (desktop?.launchUpdateInstaller) {
+                          const r = await desktop.launchUpdateInstaller(updateDl.filePath!);
+                          if (!r.ok) onNotify?.(r.error || '启动安装器失败');
+                        } else {
+                          onNotify?.(`更新包已下载至：${updateDl.filePath}`);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      {isPortableApp ? '立即启动新版并退出当前窗口' : '立即安装更新并重启'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const desktop = (
+                          window as unknown as {
+                            langbaiDesktop?: { revealUpdateFile?: (p: string) => Promise<{ ok: boolean }> };
+                          }
+                        ).langbaiDesktop;
+                        await desktop?.revealUpdateFile?.(updateDl.filePath!);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-panel hover:bg-surface-hover border border-border-subtle text-xs text-ink-secondary"
+                    >
+                      打开下载目录
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
         </section>
         )}
 

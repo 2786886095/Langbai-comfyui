@@ -183,6 +183,20 @@ export default function App() {
     void loadState();
   }, [loadState]);
 
+  // Silent startup check for new GitHub Release (once, 4s after launch)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void api.checkAppUpdate().then((info) => {
+        if (info.hasUpdate) {
+          showToast(`发现新版本 v${info.latestVersion}，可在「设置 → 软件更新」一键下载更新`);
+        }
+      }).catch(() => {
+        // silent on offline
+      });
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [showToast]);
+
   // Auto-retry initial state load if backend is still booting
   useEffect(() => {
     if (snapshot) return;
@@ -266,6 +280,10 @@ export default function App() {
           if (msg.type === 'job:preview') {
             const p = msg.payload as { dataUrl?: string };
             if (p.dataUrl) setLivePreviewUrl(p.dataUrl);
+            return;
+          }
+          if (msg.type === 'app:update-progress') {
+            window.dispatchEvent(new CustomEvent('langbai:update-progress', { detail: msg.payload }));
             return;
           }
           if (msg.type === 'config:updated') {
