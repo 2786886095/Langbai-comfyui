@@ -1,6 +1,6 @@
 {
   "name": "@langbai/desktop",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "author": "Langbai",
   "description": "Langbai ComfyUI Workbench Desktop Application (.exe)",
@@ -26,6 +26,7 @@
       "package.json"
     ],
     "asar": true,
+    "afterPack": "scripts/after-pack.mjs",
     "asarUnpack": [
       "bundled/**/*",
       "assets/**/*"
@@ -52,6 +53,9 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico",
       "artifactName": "Langbai-ComfyUI-Workbench-Setup-${version}-x64.exe"
     }
   },
